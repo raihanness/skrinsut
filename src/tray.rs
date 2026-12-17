@@ -418,6 +418,24 @@ pub fn menu(hwnd: HWND) {
                 wide("Delayed capture").as_ptr(),
             );
         }
+        let favorites = crate::color::favorites();
+        if !favorites.is_empty() {
+            let colors = CreatePopupMenu();
+            for (i, &c) in favorites.iter().enumerate() {
+                AppendMenuW(
+                    colors,
+                    MF_STRING,
+                    60 + i,
+                    wide(&crate::color::value(c, 0)).as_ptr(),
+                );
+            }
+            AppendMenuW(
+                m,
+                MF_POPUP,
+                colors as usize,
+                wide("Copy favorite color").as_ptr(),
+            );
+        }
         let recent = crate::color::recent();
         if !recent.is_empty() {
             let colors = CreatePopupMenu();
@@ -449,6 +467,28 @@ pub fn menu(hwnd: HWND) {
         if profiles.as_ref().is_ok_and(|p| p.active().is_some()) {
             AppendMenuW(m, MF_STRING, 30, wide("Open gallery").as_ptr());
         }
+        let links = crate::cloud::history();
+        if !links.is_empty() {
+            let menu = CreatePopupMenu();
+            for (i, url) in links.iter().enumerate() {
+                let (host, id) = url.rsplit_once("/s/").unwrap();
+                let label = format!(
+                    "{}   {}   …{}",
+                    i + 1,
+                    host.replace('&', "&&"),
+                    &id[id.len() - 6..]
+                );
+                AppendMenuW(menu, MF_STRING, 80 + i, wide(&label).as_ptr());
+            }
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            AppendMenuW(menu, MF_STRING, 90, wide("Clear history").as_ptr());
+            AppendMenuW(
+                m,
+                MF_POPUP,
+                menu as usize,
+                wide("Copy recent link").as_ptr(),
+            );
+        }
         if crate::cloud::has_link() {
             AppendMenuW(m, MF_STRING, 31, wide("Copy last share link").as_ptr());
         }
@@ -471,6 +511,21 @@ pub fn menu(hwnd: HWND) {
         DestroyMenu(m);
         PostMessageW(hwnd, WM_NULL, 0, 0);
         match result {
+            60..=71 => {
+                if let Some(&c) = favorites.get(result as usize - 60) {
+                    if !crate::color::copy_text(hwnd, &crate::color::value(c, 0)) {
+                        crate::error(hwnd, "Could not copy the color.");
+                    }
+                }
+            }
+            80..=89 => {
+                if let Some(link) = links.get(result as usize - 80) {
+                    if !crate::color::copy_text(hwnd, link) {
+                        crate::error(hwnd, "Could not copy the link.");
+                    }
+                }
+            }
+            90 => crate::cloud::clear_history(),
             30 | 31 => {
                 let result = if result == 30 {
                     profiles.and_then(|p| p.open_gallery(hwnd))

@@ -1,6 +1,6 @@
 [package]
 name = "skrinsut"
-version = "0.7.0"
+version = "0.8.0"
 license = "MIT"
 repository = "https://github.com/raihanness/skrinsut"
 edition = "2021"
@@ -10,6 +10,7 @@ description = "A local-first screenshot utility for Windows"
 image-webp = "0.2.4"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_GdiPlus",
     "Win32_Networking_WinHttp",

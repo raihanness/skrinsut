@@ -83,6 +83,7 @@ fn render_and_export() {
         monitor: e.bounds,
         scale: 1.,
         full: true,
+        contrast: None,
     }
     .draw(&src, &out, e.bounds);
     assert!(out.png(&wide("target/picker.png")));

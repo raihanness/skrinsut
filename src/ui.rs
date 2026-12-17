@@ -20,6 +20,8 @@ pub enum Action {
     Dimensions,
     CopySave,
     Palette,
+    Export(bool),
+    Favorite(u32),
     Color(u32),
     Swatch(u32),
     Width(i32),
@@ -167,7 +169,7 @@ impl Toolbar {
                 .collect();
             let w = s((16 + choices.len() as i32 * 28).max(300));
             let extra = !swatches.is_empty();
-            let h = s(if extra { 120 } else { 82 });
+            let h = s(if extra { 158 } else { 82 });
             let y = if panel.bottom() + h + s(8) < monitor.bottom() {
                 panel.bottom() + s(8)
             } else {
@@ -189,6 +191,17 @@ impl Toolbar {
                 ));
             }
             if extra {
+                for (i, json) in [false, true].into_iter().enumerate() {
+                    buttons.push((
+                        Export(json),
+                        rect(
+                            pop.x + s(10) + (pop.w - s(14)) / 2 * i as i32,
+                            pop.y + s(81),
+                            (pop.w - s(26)) / 2,
+                            s(29),
+                        ),
+                    ));
+                }
                 let start = pop.right() - s(8 + 28 * swatches.len() as i32);
                 for (i, &c) in swatches.iter().enumerate() {
                     buttons.push((
@@ -265,7 +278,7 @@ impl Toolbar {
             let width = if let Some(Width(w)) = hover {
                 w
             } else {
-                e.width
+                e.stroke()
             };
             g.ui_text(
                 rect(r.x + s(12), y + s(6), s(110), s(28)),
@@ -294,9 +307,8 @@ impl Toolbar {
                 }),
                 _ => a,
             };
-            let active = icon == Pick(e.tool) || self.menu == Some(a) || a == Width(e.width);
-            let disabled = (a == Undo && e.marks.is_empty() && !e.typing())
-                || (a == Redo && e.redo.is_empty());
+            let active = icon == Pick(e.tool) || self.menu == Some(a) || a == Width(e.stroke());
+            let disabled = (a == Undo && !e.can_undo()) || (a == Redo && !e.can_redo());
             let over = Some(a) == hover;
             let col = if disabled {
                 MUTED
@@ -359,6 +371,18 @@ impl Toolbar {
                 g.line(&points, col, 1.5 * self.scale);
             };
             match icon {
+                Favorite(_) => (),
+                Export(json) => {
+                    g.round(r, s(6), if over { ACTIVE_BORDER } else { SURFACE });
+                    g.ui_text(
+                        r,
+                        if json { "Copy JSON" } else { "Copy CSS" },
+                        s(12),
+                        INK,
+                        true,
+                        1,
+                    );
+                }
                 Pick(Tool::Number) => {
                     g.ellipse(
                         rect(mid.x - s(8), mid.y - s(8), s(16), s(16)),
@@ -468,7 +492,7 @@ impl Toolbar {
                 Width(n) => {
                     g.line(
                         &[p(-6, 0), p(6, 0)],
-                        if a == Width(e.width) { INK } else { col },
+                        if a == Width(e.stroke()) { INK } else { col },
                         n as f32 * self.scale,
                     );
                 }
@@ -574,7 +598,8 @@ impl Toolbar {
     }
 }
 
-const HINTS: [(&str, &str); 4] = [
+const HINTS: [(&str, &str); 5] = [
+    ("W", "Window"),
     ("I", "Color"),
     ("M", "Zoom"),
     ("Ctrl+A", "All"),
@@ -635,6 +660,17 @@ pub fn overlay(
         if let Some(m) = &e.draft {
             if matches!(m.tool, Tool::Blur | Tool::Pixelate | Tool::Redact) {
                 g.outline(Area::between(m.path[0], *m.path.last().unwrap()), INK, 1.);
+            }
+        }
+        if let Some(m) = e.selected_mark() {
+            let r = m.bounds();
+            g.outline(r.expand(2), 0xff3386ff, stroke_w);
+            if m.resizable() {
+                for (p, _, _) in r.handles().into_iter().take(4) {
+                    let h = rect(p.x - s(4), p.y - s(4), s(8), s(8));
+                    g.fill(h, INK);
+                    g.outline(h, 0xff3386ff, stroke_w);
+                }
             }
         }
         g.outline(c.expand(2), 0x99000000, 1.);
@@ -713,7 +749,7 @@ mod tests {
                 let (r, scale, count) = hint_layout(monitor, dpi);
                 assert!(r.x >= monitor.x + 8 && r.right() <= monitor.right() - 8);
                 assert!(scale <= dpi && scale >= 1.);
-                if width == 1920 || (width == 768 && dpi == 1.5) {
+                if width == 1920 && dpi <= 2.5 {
                     assert_eq!(count, HINTS.len());
                 }
             }

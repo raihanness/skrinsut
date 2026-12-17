@@ -36,6 +36,8 @@ In **About**, click **Check for updates** to see the latest version next to your
 | Repeat the last region | **Ctrl+Print Screen** takes a fresh capture and opens it for review. |
 | Capture a menu or tooltip | Right-click the tray icon and choose **Delayed capture** for 3, 5 or 10 seconds. |
 | Set an exact size | Click the size badge or press **F2**. Type the width, press **Tab**, enter the height and press **Enter**. |
+| Snap to a window | Press **W** before drawing, hover over a window and click. Only visible pixels are captured. |
+| Edit an annotation | With **V**, click a mark. Drag to move it, pull a corner to resize, or press **Delete**. Use **Enter** to edit selected text. |
 | Capture all displays or the active window | **Shift+Print Screen** or **Alt+Print Screen** |
 | Point something out | Press **N** for numbered markers. Open **Shapes** for rectangles, ellipses and lines. Hold **Shift** while drawing an ellipse to make a circle. |
 | Annotate | Use the pen, arrow, highlighter or text tool. The color menu also controls stroke width. |
@@ -55,7 +57,7 @@ Press **Ctrl+Alt+I** anywhere, or **I** during a capture. Move with the mouse or
 
 ![The magnifier and five color formats](docs/picker.png)
 
-While editing, the picked color becomes your drawing color. Open the color button to see a palette from your selection. The tray keeps the last six colors until you quit.
+While editing, the picked color becomes your drawing color. Open the color button to see a palette from your selection. Choose **Copy CSS** or **Copy JSON** to export the palette. In the picker, press **C** to set a contrast reference and **F** to save or remove a favorite. The tray keeps the last six colors until you quit and up to 12 favorites across launches.
 
 ## Share a screenshot
 
@@ -67,7 +69,7 @@ Sharing is optional. You need a Skrinsut Cloud server address and an upload key 
 
 ![The upload window showing the share link and Copy link and Open buttons](docs/uploaded.png)
 
-The window stays open while you hover. If you miss it, choose **Copy last share link** in the tray. If an upload fails, you can retry or save the PNG locally.
+The window stays open while you hover. If you miss it, choose **Copy last share link** in the tray. **Copy recent link** keeps the last ten links in memory until you clear them, switch the active server or quit. If an upload fails, you can retry or save the PNG locally.
 
 **Using two servers?** Add each one once, then choose the **Upload server** in **Settings → Cloud** and click **OK** to switch. Each server remembers its own **Link expiry**. Hover over Upload to check the destination, or right-click it to pick a server for just that screenshot.
 

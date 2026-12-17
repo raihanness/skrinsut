@@ -171,6 +171,20 @@ fn action(hwnd: HWND, cmd: Action) {
             MODAL.set(false);
         }
         Action::Cancel => dismiss(hwnd),
+        Action::Favorite(c) => {
+            if let Err(msg) = color::toggle(c) {
+                error(hwnd, msg);
+            }
+        }
+        Action::Export(json) => {
+            if let Some(text) = with_session(|s| s.export_palette(json)) {
+                if color::copy_text(hwnd, &text) {
+                    with_session(|s| s.apply(Action::Blank));
+                } else {
+                    error(hwnd, "Could not copy the palette.")
+                }
+            }
+        }
         Action::Swatch(c) | Action::Color(c) if session::down(VK_CONTROL) => {
             if color::copy_text(hwnd, &color::value(c, 0)) {
                 color::remember(c);

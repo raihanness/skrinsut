@@ -13,6 +13,7 @@ use windows_sys::Win32::{
 pub const FORMATS: [&str; 5] = ["HEX", "RGB", "RGBA", "HSL", "HSV"];
 thread_local! {
  pub static FORMAT:Cell<usize>=const{Cell::new(0)};
+ static FAVORITES:RefCell<Vec<u32>>=RefCell::new(favorites());
  static RECENT:RefCell<Vec<u32>>=const{RefCell::new(Vec::new())};
 }
 pub fn recent() -> Vec<u32> {
@@ -24,6 +25,74 @@ pub fn remember(c: u32) {
         list.insert(0, c);
         list.truncate(6);
     })
+}
+pub fn favorites() -> Vec<u32> {
+    crate::tray::setting("FavoriteColors")
+        .split_whitespace()
+        .filter(|s| s.len() == 6)
+        .filter_map(|s| u32::from_str_radix(s, 16).ok())
+        .map(|c| 0xff000000 | c)
+        .take(12)
+        .collect()
+}
+pub fn toggle(c: u32) -> Result<(), &'static str> {
+    let mut list = favorites();
+    if list.contains(&c) {
+        list.retain(|x| *x != c);
+    } else if list.len() >= 12 {
+        return Err("Remove a favorite first. You can keep up to 12 colors.");
+    } else {
+        list.insert(0, c);
+    }
+    if !crate::tray::store(
+        "FavoriteColors",
+        &list
+            .iter()
+            .map(|v| format!("{:06X}", v & 0xffffff))
+            .collect::<Vec<_>>()
+            .join(" "),
+    ) {
+        return Err("Could not save favorite colors.");
+    }
+    FAVORITES.set(list);
+    Ok(())
+}
+pub fn export(colors: &[u32], json: bool) -> String {
+    if json {
+        format!(
+            "[{}]",
+            colors
+                .iter()
+                .map(|c| format!("\"{}\"", value(*c, 0)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    } else {
+        format!(
+            ":root {{\n{}}}",
+            colors
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("  --color-{}: {};\n", i + 1, value(*c, 0)))
+                .collect::<String>()
+        )
+    }
+}
+fn contrast(a: u32, b: u32) -> f64 {
+    let channel = |x: u8| {
+        let v = x as f64 / 255.;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let light = |c: u32| {
+        let [_, r, g, b] = c.to_be_bytes();
+        0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+    };
+    let (x, y) = (light(a), light(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 pub fn value(c: u32, format: usize) -> String {
     let (r, g, b) = ((c >> 16) & 255, (c >> 8) & 255, c & 255);
@@ -151,6 +220,7 @@ pub struct Loupe {
     pub monitor: Area,
     pub scale: f32,
     pub full: bool,
+    pub contrast: Option<u32>,
 }
 impl Loupe {
     pub fn draw(&self, src: &Surface, frame: &Surface, bounds: Area) {
@@ -159,7 +229,7 @@ impl Loupe {
         let size = self
             .scale
             .min(self.monitor.w as f32 / 320.)
-            .min(self.monitor.h as f32 / 380.);
+            .min(self.monitor.h as f32 / 438.);
         let s = |v: i32| (v as f32 * size).round() as i32;
         let cell = s(if self.full { 16 } else { 12 }).max(1);
         let (cols, rows) = if self.full { (15, 7) } else { (11, 7) };
@@ -169,7 +239,7 @@ impl Loupe {
             } else {
                 cols * cell + s(24)
             },
-            rows * cell + s(if self.full { 228 } else { 52 }),
+            rows * cell + s(if self.full { 282 } else { 52 }),
         );
         let side = |v: i32, len: i32, end: i32| {
             if v + s(24) + len <= end {
@@ -317,6 +387,41 @@ impl Loupe {
         draw_hint(card.x + s(146), foot + s(10), "Click", "Copy");
         draw_hint(card.x + s(14), foot + s(34), "Arrows", "Nudge");
         draw_hint(card.x + s(146), foot + s(34), "Esc", "Back");
+        draw_hint(card.x + s(14), foot + s(58), "C", "Contrast");
+        draw_hint(
+            card.x + s(146),
+            foot + s(58),
+            "F",
+            if FAVORITES.with_borrow(|list| list.contains(&c)) {
+                "Unstar"
+            } else {
+                "Favorite"
+            },
+        );
+        let text = if let Some(base) = self.contrast {
+            let ratio = contrast(c, base);
+            format!(
+                "{}   {ratio:.2}:1   {}",
+                value(base, 0),
+                if ratio >= 7. {
+                    "AAA"
+                } else if ratio >= 4.5 {
+                    "AA"
+                } else {
+                    "Below AA"
+                }
+            )
+        } else {
+            "C sets a reference for normal text".into()
+        };
+        g.ui_text(
+            rect(card.x + s(8), foot + s(80), card.w - s(16), s(24)),
+            &text,
+            s(12),
+            ink,
+            false,
+            1,
+        );
     }
 }
 #[cfg(test)]
@@ -336,6 +441,21 @@ mod tests {
                 GlobalFree(mem);
             }
         }
+    }
+    #[test]
+    fn ratios_and_exports() {
+        assert!((contrast(0xff000000, 0xffffffff) - 21.).abs() < 0.0001);
+        assert_eq!(contrast(0xff123456, 0xff123456), 1.);
+        assert!(contrast(0xff777777, 0xffffffff) < 4.5);
+        assert!(contrast(0xff767676, 0xffffffff) >= 4.5);
+        assert_eq!(
+            export(&[0xff123456, 0xffaabbcc], true),
+            r##"["#123456", "#AABBCC"]"##
+        );
+        assert_eq!(
+            export(&[0xff123456], false),
+            ":root {\n  --color-1: #123456;\n}"
+        );
     }
     #[test]
     fn color_codes() {

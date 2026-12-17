@@ -128,7 +128,7 @@ pub enum Tool {
     Ellipse,
     Number,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Mark {
     pub tool: Tool,
     pub color: u32,
@@ -136,12 +136,98 @@ pub struct Mark {
     pub path: Vec<Pt>,
     pub text: String,
 }
+impl Mark {
+    pub fn bounds(&self) -> Area {
+        let a = self.path[0];
+        match self.tool {
+            Tool::Number => {
+                let r = (12 + self.width * 2) * (self.text.len().max(2) as i32 + 2) / 5 + 2;
+                rect(a.x - r, a.y - r, r * 2, r * 2)
+            }
+            Tool::Text => {
+                let size = 14 + self.width * 4;
+                let cols = self
+                    .text
+                    .lines()
+                    .map(|l| l.chars().count())
+                    .max()
+                    .unwrap_or(1) as i32;
+                rect(
+                    a.x,
+                    a.y,
+                    cols * size * 3 / 5,
+                    size * 5 / 4 * self.text.lines().count() as i32,
+                )
+            }
+            _ => self
+                .path
+                .iter()
+                .fold(rect(a.x, a.y, 0, 0), |r, p| r.union(rect(p.x, p.y, 0, 0))),
+        }
+    }
+    pub fn resizable(&self) -> bool {
+        !matches!(self.tool, Tool::Number | Tool::Text)
+    }
+    fn hit(&self, p: Pt) -> bool {
+        let r = self.bounds();
+        let pad = if self.tool == Tool::Highlight {
+            6 + self.width * 2
+        } else {
+            4 + self.width / 2
+        };
+        if !r.expand(pad).has(p) {
+            return false;
+        }
+        match self.tool {
+            Tool::Box => !r.expand(-pad).has(p),
+            Tool::Ellipse => {
+                let (x, y) = (r.w.max(1) as f64 / 2., r.h.max(1) as f64 / 2.);
+                (((p.x - r.x) as f64 / x - 1.).hypot((p.y - r.y) as f64 / y - 1.) - 1.).abs()
+                    * x.min(y)
+                    <= pad as f64
+            }
+            Tool::Line | Tool::Pen | Tool::Arrow | Tool::Highlight => {
+                self.path.len() == 1
+                    || self.path.windows(2).any(|seg| {
+                        let (a, b) = (seg[0], seg[1]);
+                        let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+                        let (x, y) = ((p.x - a.x) as f64, (p.y - a.y) as f64);
+                        let t = ((x * dx + y * dy) / (dx * dx + dy * dy).max(1.)).clamp(0., 1.);
+                        (x - t * dx).hypot(y - t * dy) <= pad as f64
+                    })
+            }
+            _ => r.has(p),
+        }
+    }
+}
+
+// Each operation holds only the affected annotation. Applying it produces its inverse.
+#[derive(Debug)]
+enum Change {
+    Remove(usize),
+    Insert(usize, Mark),
+    Replace(usize, Mark),
+}
+impl Change {
+    fn apply(self, marks: &mut Vec<Mark>) -> Self {
+        match self {
+            Self::Remove(i) => Self::Insert(i, marks.remove(i)),
+            Self::Insert(i, m) => {
+                marks.insert(i, m);
+                Self::Remove(i)
+            }
+            Self::Replace(i, m) => Self::Replace(i, std::mem::replace(&mut marks[i], m)),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Drag {
     Select(Pt, Option<Area>),
     Move(Pt, Area),
     Resize(Area, i32, i32),
     Draw,
+    Edit(Pt, Option<(Pt, Pt)>),
 }
 
 pub const COLORS: [u32; 10] = [
@@ -156,7 +242,11 @@ pub struct Editor {
     pub highlight: u32,
     pub width: i32,
     pub marks: Vec<Mark>,
-    pub redo: Vec<Mark>,
+    undo: Vec<Change>,
+    redo: Vec<Change>,
+    pub selected: Option<usize>,
+    before: Option<Mark>,
+    editing_text: Option<(usize, Mark)>,
     pub draft: Option<Mark>,
     drag: Option<Drag>,
 }
@@ -171,11 +261,23 @@ impl Editor {
             width: 3,
             marks: vec![],
             redo: vec![],
+            undo: vec![],
+            selected: None,
+            before: None,
+            editing_text: None,
             draft: None,
             drag: None,
         }
     }
+    pub fn stroke(&self) -> i32 {
+        self.selected_mark()
+            .or(self.draft.as_ref())
+            .map_or(self.width, |m| m.width)
+    }
     pub fn color(&self) -> u32 {
+        if let Some(m) = self.selected_mark() {
+            return m.color;
+        }
         if self.tool == Tool::Highlight {
             self.highlight
         } else {
@@ -201,32 +303,144 @@ impl Editor {
     pub fn typing(&self) -> bool {
         self.draft.as_ref().is_some_and(|m| m.tool == Tool::Text)
     }
+    fn renumber(&mut self) {
+        for (i, m) in self
+            .marks
+            .iter_mut()
+            .filter(|m| m.tool == Tool::Number)
+            .enumerate()
+        {
+            m.text = (i + 1).to_string();
+        }
+    }
+    fn record(&mut self, change: Change) {
+        self.undo.push(change);
+        self.redo.clear();
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty() || self.typing()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+    pub fn selected_mark(&self) -> Option<&Mark> {
+        self.marks.get(self.selected?)
+    }
+    pub fn delete(&mut self) {
+        if let Some(i) = self.selected.take() {
+            let old = self.marks.remove(i);
+            self.record(Change::Insert(i, old));
+            self.renumber();
+        }
+    }
+    pub fn modify(&mut self, f: impl FnOnce(&mut Mark)) {
+        if let Some(i) = self.selected {
+            let m = &mut self.marks[i];
+            let old = m.clone();
+            f(m);
+            if *m != old {
+                self.record(Change::Replace(i, old));
+            }
+        }
+    }
+    pub fn edit_text(&mut self) -> bool {
+        if self.selected_mark().is_some_and(|m| m.tool == Tool::Text) {
+            let i = self.selected.take().unwrap();
+            let m = self.marks.remove(i);
+            self.draft = Some(m.clone());
+            self.editing_text = Some((i, m));
+            return true;
+        }
+        false
+    }
+    pub fn cancel_text(&mut self) {
+        self.draft = None;
+        if let Some((i, old)) = self.editing_text.take() {
+            self.marks.insert(i, old);
+        }
+    }
     pub fn commit(&mut self) {
         if let Some(m) = self.draft.take() {
-            if m.tool != Tool::Text || !m.text.trim().is_empty() {
+            if let Some((i, old)) = self.editing_text.take() {
+                if m.text.trim().is_empty() {
+                    self.record(Change::Insert(i, old));
+                } else {
+                    if m != old {
+                        self.record(Change::Replace(i, old));
+                    }
+                    self.marks.insert(i, m);
+                }
+            } else if m.tool != Tool::Text || !m.text.trim().is_empty() {
+                self.record(Change::Remove(self.marks.len()));
                 self.marks.push(m);
-                self.redo.clear()
             }
         }
     }
     pub fn undo(&mut self) {
         self.commit();
-        if let Some(m) = self.marks.pop() {
-            self.redo.push(m)
+        self.selected = None;
+        if let Some(change) = self.undo.pop() {
+            self.redo.push(change.apply(&mut self.marks));
+            self.renumber();
         }
     }
     pub fn redo(&mut self) {
         self.commit();
-        if let Some(m) = self.redo.pop() {
-            self.marks.push(m)
+        self.selected = None;
+        if let Some(change) = self.redo.pop() {
+            self.undo.push(change.apply(&mut self.marks));
+            self.renumber();
         }
+    }
+    pub fn hit(&self, p: Pt) -> Option<usize> {
+        if self.tool != Tool::Move || !self.crop?.has(p) {
+            return None;
+        }
+        self.marks.iter().rposition(|m| m.hit(p))
+    }
+    fn edit_start(&mut self, p: Pt, radius: i32) -> bool {
+        if self.tool != Tool::Move {
+            return false;
+        }
+        let anchor = self
+            .selected_mark()
+            .filter(|m| m.resizable())
+            .and_then(|m| {
+                let r = m.bounds();
+                r.handles()
+                    .into_iter()
+                    .take(4)
+                    .find(|(corner, _, _)| {
+                        (corner.x - p.x).abs() <= radius + 2 && (corner.y - p.y).abs() <= radius + 2
+                    })
+                    .map(|(corner, _, _)| {
+                        (
+                            corner,
+                            pt(r.x + r.right() - corner.x, r.y + r.bottom() - corner.y),
+                        )
+                    })
+            });
+        if anchor.is_none() {
+            self.selected = self.hit(p);
+        }
+        let Some(i) = self.selected else { return false };
+        self.before = Some(self.marks[i].clone());
+        self.drag = Some(Drag::Edit(p, anchor));
+        true
     }
     pub fn all(&mut self) {
         self.commit();
         self.crop = Some(self.bounds)
     }
     pub fn start(&mut self, p: Pt, radius: i32, space: bool) {
+        if self.dragging() {
+            return;
+        }
         self.commit();
+        if !space && self.edit_start(p, radius) {
+            return;
+        }
+        self.selected = None;
         if let Some(c) = self.crop {
             if let Some((x, y)) = c.edge(p, radius) {
                 self.drag = Some(Drag::Resize(c, x, y));
@@ -291,6 +505,32 @@ impl Editor {
                 }
                 self.crop = Some(Area::between(a, b))
             }
+            Some(Drag::Edit(start, anchor)) => {
+                let old = self.before.as_ref().unwrap();
+                let mark = &mut self.marks[self.selected.unwrap()];
+                let crop = self.crop.unwrap();
+                p.x = p.x.clamp(crop.x, crop.right());
+                p.y = p.y.clamp(crop.y, crop.bottom());
+                for (q, v) in mark.path.iter_mut().zip(&old.path) {
+                    if let Some((corner, a)) = anchor {
+                        let scale = |value: i32, base: i32, from: i32, to: i32| {
+                            if from == base {
+                                value
+                            } else {
+                                base + ((value - base) as f64 * (to - base) as f64
+                                    / (from - base) as f64)
+                                    .round() as i32
+                            }
+                        };
+                        *q = pt(
+                            scale(v.x, a.x, corner.x, p.x + corner.x - start.x),
+                            scale(v.y, a.y, corner.y, p.y + corner.y - start.y),
+                        );
+                    } else {
+                        *q = pt(v.x + p.x - start.x, v.y + p.y - start.y);
+                    }
+                }
+            }
             Some(Drag::Draw) => {
                 let m = self.draft.as_mut().unwrap();
                 let a = m.path[0];
@@ -331,6 +571,12 @@ impl Editor {
     pub fn finish(&mut self, p: Pt, shift: bool) -> bool {
         let mut fresh = false;
         self.motion(p, shift);
+        if let Some(old) = self.before.take() {
+            let i = self.selected.unwrap();
+            if self.marks[i] != old {
+                self.record(Change::Replace(i, old));
+            }
+        }
         if matches!(self.drag, Some(Drag::Draw)) {
             self.commit()
         }
@@ -338,6 +584,7 @@ impl Editor {
             if self.crop.is_some() {
                 fresh = true;
                 self.marks.clear();
+                self.undo.clear();
                 self.redo.clear();
                 self.tool = Tool::Move;
             } else {
@@ -403,5 +650,62 @@ mod tests {
         e.draft.as_mut().unwrap().text.push('é');
         e.commit();
         assert!(e.redo.is_empty())
+    }
+
+    #[test]
+    fn move_resize_delete_and_branch() {
+        let mut e = Editor::new(500, 500);
+        e.all();
+        e.tool = Tool::Box;
+        e.start(pt(50, 50), 4, false);
+        e.finish(pt(150, 150), false);
+        e.tool = Tool::Move;
+        assert_eq!(e.hit(pt(90, 90)), None);
+        e.start(pt(50, 75), 4, false);
+        e.finish(pt(60, 90), false);
+        assert_eq!(e.selected_mark().unwrap().bounds(), rect(60, 65, 100, 100));
+        e.start(pt(161, 166), 4, false);
+        e.finish(pt(201, 216), false);
+        assert_eq!(e.marks[0].bounds(), rect(60, 65, 140, 150));
+        e.delete();
+        assert!(e.marks.is_empty());
+        e.undo();
+        e.undo();
+        e.undo();
+        assert_eq!(e.marks[0].bounds(), rect(50, 50, 100, 100));
+        e.redo();
+        e.redo();
+        assert_eq!(e.marks[0].bounds(), rect(60, 65, 140, 150));
+        e.start(pt(60, 95), 4, false);
+        e.finish(pt(60, 95), false);
+        e.modify(|m| m.width = 9);
+        assert!(!e.can_redo());
+        assert_eq!(e.stroke(), 9);
+        e.undo();
+        assert_eq!(e.marks[0].width, 3);
+    }
+    #[test]
+    fn text_replacement_can_be_cancelled_and_undone() {
+        let mut e = Editor::new(500, 500);
+        e.all();
+        e.tool = Tool::Text;
+        e.start(pt(50, 50), 4, false);
+        e.draft.as_mut().unwrap().text = "hello".into();
+        e.commit();
+        e.tool = Tool::Move;
+        for cancel in [true, false] {
+            e.start(pt(55, 55), 4, false);
+            e.finish(pt(55, 55), false);
+            assert!(e.edit_text());
+            e.draft.as_mut().unwrap().text = "new".into();
+            if cancel {
+                e.cancel_text();
+            } else {
+                e.commit();
+                assert_eq!(e.marks[0].text, "new");
+                e.undo();
+            }
+            assert_eq!(e.marks[0].text, "hello");
+        }
     }
 }

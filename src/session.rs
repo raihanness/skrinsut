@@ -53,6 +53,52 @@ unsafe fn draw_cursor(img: &Surface, bounds: Area) {
         }
     }
 }
+// Snapshot visible top-level rectangles in z order before showing our own overlay.
+fn windows(bounds: Area) -> Vec<Area> {
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
+        use windows_sys::Win32::Graphics::Dwm::*;
+        if IsWindowVisible(hwnd) == 0
+            || IsIconic(hwnd) != 0
+            || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0
+        {
+            return 1;
+        }
+        let mut cloaked = 0u32;
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            (&mut cloaked as *mut u32).cast(),
+            4,
+        );
+        if cloaked != 0 {
+            return 1;
+        }
+        let (b, list) = &mut *(data as *mut (Area, Vec<Area>));
+        let mut r = RECT::default();
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&mut r as *mut RECT).cast(),
+            size_of::<RECT>() as u32,
+        ) < 0
+            && GetWindowRect(hwnd, &mut r) == 0
+        {
+            return 1;
+        }
+        let (x, y) = (r.left.max(b.x), r.top.max(b.y));
+        let (w, h) = (r.right.min(b.right()) - x, r.bottom.min(b.bottom()) - y);
+        if w > 0 && h > 0 {
+            list.push(rect(x - b.x, y - b.y, w, h));
+        }
+        1
+    }
+    let mut data = (bounds, Vec::<Area>::new());
+    unsafe {
+        EnumWindows(Some(visit), (&mut data as *mut _) as isize);
+    }
+    data.1
+}
+
 pub struct Session {
     pub region_mode: bool,
     wheel: i32,
@@ -73,6 +119,9 @@ pub struct Session {
     pub standalone: bool,
     pub picking: bool,
     magnify: bool,
+    windows: Vec<Area>,
+    snapping: bool,
+    contrast: Option<u32>,
     focus: Pt,
     sampled: Option<Surface>,
     swatches: Vec<u32>,
@@ -137,6 +186,9 @@ impl Session {
                 standalone: mode == 4,
                 picking: mode == 4,
                 magnify: false,
+                windows: if mode == 4 { vec![] } else { windows(b) },
+                snapping: false,
+                contrast: None,
                 focus: pt(0, 0),
                 sampled: None,
                 swatches: Vec::new(),
@@ -146,6 +198,9 @@ impl Session {
             this.update_monitor();
             Some(this)
         }
+    }
+    fn window_at(&self, p: Pt) -> Option<Area> {
+        self.windows.iter().find(|w| w.has(p)).copied()
     }
     fn update_monitor(&mut self) {
         unsafe {
@@ -222,6 +277,8 @@ impl Session {
     }
     pub fn picker(&mut self) -> bool {
         self.dimensions = None;
+        self.snapping = false;
+        self.contrast = None;
         if self.editor.dragging() {
             return false;
         }
@@ -276,6 +333,8 @@ impl Session {
         let Some(c) = e.crop else { return e.bounds };
         // These overlays can extend beyond the selection on any monitor.
         if self.dimensions.is_some()
+            || e.selected.is_some()
+            || self.snapping
             || (self.magnify && e.adjusting())
             || e.draft
                 .as_ref()
@@ -320,6 +379,7 @@ impl Session {
                 monitor: self.monitor,
                 scale: self.scale,
                 full: true,
+                contrast: self.contrast,
             }
             .draw(src, &self.frame, e.bounds);
         } else {
@@ -334,7 +394,27 @@ impl Session {
                     }
                 }
             }
-            if !self.hide_controls || e.crop.is_none() || e.adjusting() {
+            if self.snapping {
+                if let Some(c) = self.window_at(self.focus) {
+                    self.frame.copy(&self.original, c, pt(c.x, c.y));
+                    if let Some(g) = Canvas::ui(&self.frame) {
+                        let w = (260. * self.scale) as i32;
+                        let h = (34. * self.scale) as i32;
+                        let badge = rect(c.center().x - w / 2, c.center().y - h / 2, w, h)
+                            .within(self.monitor);
+                        g.outline(c, 0xff3386ff, 3.);
+                        g.round(badge, 8, 0xff161618);
+                        g.ui_text(
+                            badge,
+                            &format!("{} × {}   ·   Click to select", c.w, c.h),
+                            (14. * self.scale) as i32,
+                            0xffededef,
+                            true,
+                            1,
+                        );
+                    }
+                }
+            } else if !self.hide_controls || e.crop.is_none() || e.adjusting() {
                 if let Some(g) = Canvas::ui(&self.frame) {
                     ui::overlay(&g, e, self.monitor, self.scale, bar.as_ref(), self.hover)
                 }
@@ -350,6 +430,7 @@ impl Session {
                     monitor: self.monitor,
                     scale: self.scale,
                     full: false,
+                    contrast: None,
                 }
                 .draw(&self.original, &self.frame, e.bounds);
             }
@@ -388,7 +469,7 @@ impl Session {
         self.dimensions = None;
     }
     pub fn cursor(&self, p: Pt) -> *const u16 {
-        if self.picking {
+        if self.picking || self.snapping {
             return IDC_CROSS;
         }
         if self.dimensions.is_some() {
@@ -421,7 +502,15 @@ impl Session {
         IDC_CROSS
     }
     pub fn move_mouse(&mut self, p: Pt) -> bool {
+        let previous = self.focus;
         self.focus = p;
+        if self.snapping {
+            let changed = self.window_at(previous) != self.window_at(p);
+            if changed {
+                self.update_monitor();
+            }
+            return changed;
+        }
         if self.picking {
             self.update_monitor();
             return true;
@@ -449,6 +538,12 @@ impl Session {
     }
     pub fn press(&mut self, p: Pt) -> Option<Action> {
         self.focus = p;
+        if self.snapping {
+            self.snapping = false;
+            self.editor.crop = self.window_at(p);
+            self.update_monitor();
+            return None;
+        }
         if self.picking {
             return Some(Action::Sample);
         }
@@ -484,6 +579,8 @@ impl Session {
             && !self.editor.dragging()
             && self.menu.is_none()
             && self.editor.tool == Tool::Move
+            && self.editor.hit(p).is_none()
+            && self.editor.selected.is_none()
             && self.hit(p).is_none()
             && self
                 .editor
@@ -502,7 +599,7 @@ impl Session {
         let step = self.wheel / 120;
         self.wheel %= 120;
         if step != 0 {
-            self.apply(Action::Width((self.editor.width + step).clamp(1, 20)))
+            self.apply(Action::Width((self.editor.stroke() + step).clamp(1, 20)))
         }
     }
     pub fn release(&mut self, p: Pt) -> Option<Action> {
@@ -539,6 +636,14 @@ impl Session {
                     }
                     self.leave_picker()
                 }
+                VK_C if !down(VK_CONTROL) => {
+                    self.contrast = if self.contrast.is_some() {
+                        None
+                    } else {
+                        self.sample()
+                    }
+                }
+                VK_F => return self.sample().map(Favorite),
                 VK_TAB => color::FORMAT.set((color::FORMAT.get() + 1) % color::FORMATS.len()),
                 VK_1..=VK_5 => color::FORMAT.set((k - VK_1) as usize),
                 VK_RETURN => return Some(Sample),
@@ -563,7 +668,26 @@ impl Session {
             }
             return None;
         }
+        if self.snapping {
+            if matches!(k, VK_W | VK_ESCAPE | VK_RETURN) {
+                self.snapping = false;
+                if k == VK_RETURN {
+                    self.editor.crop = self.window_at(self.focus);
+                    self.update_monitor();
+                }
+            }
+            return None;
+        }
         if !self.editor.typing() && !down(VK_CONTROL) {
+            if k == VK_W && !self.editor.dragging() && self.editor.marks.is_empty() {
+                self.editor.crop = None;
+                self.hide_controls = false;
+                self.menu = None;
+                self.hover = None;
+                self.snapping = !self.windows.is_empty();
+                self.update_monitor();
+                return None;
+            }
             if k == VK_M {
                 self.magnify = !self.magnify;
                 self.update_monitor();
@@ -579,7 +703,10 @@ impl Session {
                 return None;
             }
             if e.typing() {
-                e.draft = None;
+                e.cancel_text();
+                return None;
+            }
+            if !e.dragging() && e.selected.take().is_some() {
                 return None;
             }
             return Some(Cancel);
@@ -625,6 +752,11 @@ impl Session {
         }
         e.crop?;
         match k {
+            VK_DELETE => {
+                e.delete();
+                None
+            }
+            VK_RETURN if e.edit_text() => None,
             VK_RETURN => Some(Copy),
             VK_V => Some(Pick(Tool::Move)),
             VK_P => Some(Pick(Tool::Pen)),
@@ -639,10 +771,11 @@ impl Session {
             VK_B => Some(Pick(Tool::Blur)),
             VK_X => Some(Pick(Tool::Pixelate)),
             VK_D => Some(Pick(Tool::Redact)),
-            VK_OEM_4 => Some(Width((e.width - 1).max(1))),
-            VK_OEM_6 => Some(Width((e.width + 1).min(20))),
+            VK_OEM_4 => Some(Width((e.stroke() - 1).max(1))),
+            VK_OEM_6 => Some(Width((e.stroke() + 1).min(20))),
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
                 let mut c = e.crop.unwrap();
+                let old = c;
                 let n = if down(VK_SHIFT) { 10 } else { 1 };
                 match k {
                     VK_LEFT => c.x -= n,
@@ -650,7 +783,16 @@ impl Session {
                     VK_UP => c.y -= n,
                     _ => c.y += n,
                 }
-                e.crop = Some(c.within(e.bounds));
+                if e.selected.is_some() {
+                    e.modify(|m| {
+                        for q in &mut m.path {
+                            q.x += c.x - old.x;
+                            q.y += c.y - old.y;
+                        }
+                    });
+                } else {
+                    e.crop = Some(c.within(e.bounds));
+                }
                 self.update_monitor();
                 None
             }
@@ -701,12 +843,14 @@ impl Session {
                 }
             }
             Width(n) => {
+                e.modify(|m| m.width = n);
                 e.width = n;
                 if let Some(m) = &mut e.draft {
                     m.width = n
                 }
             }
             Color(c) | Swatch(c) => {
+                e.modify(|m| m.color = c);
                 e.set_color(c);
                 if let Some(m) = &mut e.draft {
                     m.color = c
@@ -714,12 +858,16 @@ impl Session {
             }
             Pick(tool) => {
                 e.commit();
+                e.selected = None;
                 e.tool = tool
             }
             Undo => e.undo(),
             Redo => e.redo(),
             _ => (),
         }
+    }
+    pub fn export_palette(&self, json: bool) -> String {
+        color::export(&self.swatches, json)
     }
     pub fn output(&mut self) -> Option<Surface> {
         self.editor.commit();

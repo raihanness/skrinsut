@@ -25,6 +25,12 @@ Press **N** and click to number each step. Drag before releasing to adjust a mar
 
 **Ctrl+Shift+S** saves the selection in your configured folder and copies it to the clipboard. If the clipboard is busy, the file is already saved. Press **Ctrl+C** to retry copying.
 
+## Edit a mark
+
+Press **V** and click directly on the stroke, text or masked region. A blue outline shows the selected mark. Drag it or nudge with the arrow keys. Hold **Shift** for ten-pixel steps. Drag a corner to resize a shape or stroke. Use the wheel to change stroke width, marker size or text size. The palette changes the selected mark’s color.
+
+**Enter** reopens selected text for editing. **Delete** removes a mark. **Esc** deselects it. **Ctrl+Z** and **Ctrl+Y** also work on moves, resizes and deletions. Hold **Space** while dragging to move the crop instead. Review privacy masks after any edit.
+
 ## Quick capture
 
 In **Settings → Capture**, choose what happens after you drag a new region. **Edit first** is the default. **Copy immediately** sends it to your clipboard. **Save immediately** writes a file without a dialog. Hold **Ctrl** as you release to edit a single capture first. Moving or resizing the crop keeps the editor open.
@@ -56,6 +62,10 @@ Press **Ctrl+Alt+I** or choose **Pick a color** from the tray. During a capture 
 - **Esc** returns to the capture or closes the standalone picker. **M** toggles a smaller magnifier with HEX while selecting or resizing.
 - Open the round color button to see the drawing palette. **From selection** suggests up to six distinct colors sampled from the edited crop. Hover to see HEX, click to use a color or **Ctrl+click** to copy HEX.
 - The tray menu offers the last six sampled colors as HEX. They stay in memory until you exit.
+
+Press **C** in the picker to hold a reference color. Move over another pixel to compare the contrast ratio and WCAG AA or AAA level for normal text. Press **C** again to clear. **F** toggles a saved favorite. Copy favorites from the tray. The limit is 12 per profile.
+
+Open the color menu on the toolbar to export the current crop’s suggested palette with **Copy CSS** or **Copy JSON**.
 
 ## Privacy tools
 
@@ -101,6 +111,8 @@ If the request times out, check the gallery first to avoid a duplicate. **Retry*
 
 Under **Settings → General**, turn off automatic link copying to keep your clipboard intact. You can still use **Copy last share link** in the tray. Uncheck **Close the upload window after 5 seconds** to keep the result visible. Turn off **Show upload notifications** to hide the window altogether. Skrinsut still offers to save the PNG if an upload fails.
 
+The tray keeps up to ten successful upload URLs in memory under **Copy recent link**. Pick one to copy it. **Clear history**, changing the active server and quitting Skrinsut clear the list. Clearing a link here leaves the uploaded image on the server.
+
 ## Capture shortcuts
 
 | Keys | Action |
@@ -109,6 +121,7 @@ Under **Settings → General**, turn off automatic link copying to keep your cli
 | Ctrl + Print Screen | Repeat the last region in the editor |
 | Shift + Print Screen | Select the whole virtual desktop |
 | Alt + Print Screen | Select the foreground window's bounds on the frozen desktop |
+| W | Before drawing, hover over a visible window and click to snap to its bounds. Press W again to return to manual selection. |
 | Ctrl+A | Select all displays while capturing |
 | V or Space + drag | Move the crop over the frozen image |
 | Arrow keys, Shift + arrow keys | Nudge the crop by 1 or 10 pixels |

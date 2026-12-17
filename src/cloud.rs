@@ -108,7 +108,7 @@ mod server_dialog;
 pub use profiles::{Profiles, ServerAction};
 thread_local! {
  static BUSY:Cell<bool>=const{Cell::new(false)};
- static LAST:RefCell<Option<String>>=const{RefCell::new(None)};
+ static LAST:RefCell<Vec<String>>=const{RefCell::new(Vec::new())};
 }
 struct Job {
     password: Option<String>,
@@ -120,11 +120,24 @@ pub fn busy() -> bool {
     BUSY.get()
 }
 pub fn has_link() -> bool {
-    LAST.with_borrow(Option::is_some)
+    LAST.with_borrow(|v| !v.is_empty())
+}
+pub fn history() -> Vec<String> {
+    LAST.with_borrow(Clone::clone)
+}
+pub fn clear_history() {
+    LAST.take();
+}
+fn remember_link(url: String) {
+    LAST.with_borrow_mut(|list| {
+        list.retain(|v| v != &url);
+        list.insert(0, url);
+        list.truncate(10);
+    });
 }
 pub fn copy_last(hwnd: HWND) -> Outcome<()> {
     let link = LAST
-        .with_borrow(Clone::clone)
+        .with_borrow(|v| v.first().cloned())
         .ok_or("Upload a screenshot first.")?;
     if color::copy_text(hwnd, &link) {
         Ok(())
@@ -266,7 +279,7 @@ pub fn finish(hwnd: HWND) {
         Ok(link) => {
             let copied = tray::auto_copy().then(|| color::copy_text(hwnd, &link));
             crate::prefs::sound();
-            LAST.set(Some(link.clone()));
+            remember_link(link.clone());
             notification::success(hwnd, link, copied);
         }
         Err(message) => notification::failure(hwnd, job, message),
@@ -321,6 +334,17 @@ fn import(hwnd: HWND) -> Outcome<Option<Settings>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recent_links_are_bounded_and_clearable() {
+        for i in 0..13 {
+            remember_link(i.to_string());
+        }
+        remember_link("8".into());
+        assert_eq!(history().len(), 10);
+        assert_eq!(history()[..2], ["8", "12"]);
+        clear_history();
+        assert!(!has_link());
+    }
     #[test]
     fn validate_config_and_response() {
         let cfg = |host: &str| {
