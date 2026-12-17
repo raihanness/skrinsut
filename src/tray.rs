@@ -20,11 +20,17 @@ pub const EXIT: u32 = WM_APP + 3;
 const CONFIG: &str = r"Software\Skrinsut";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 use crate::prefs;
-type Keys = [Option<Shortcut>; 4];
-const KEY_NAMES: [&str; 4] = ["Shortcut", "DesktopKey", "WindowKey", "PickerKey"];
+type Keys = [Option<Shortcut>; 5];
+const KEY_NAMES: [&str; 5] = [
+    "Shortcut",
+    "DesktopKey",
+    "WindowKey",
+    "PickerKey",
+    "RepeatKey",
+];
 thread_local! {
-    static KEYS:Cell<Keys>=const{Cell::new([None;4])};
-    static IDS:Cell<[i32;4]>=const{Cell::new([1,2,3,4])};
+    static KEYS:Cell<Keys>=const{Cell::new([None;5])};
+    static IDS:Cell<[i32;5]>=const{Cell::new([1,2,3,4,5])};
 }
 pub fn setting(name: &str) -> String {
     read(CONFIG, name)
@@ -288,7 +294,7 @@ fn replace(
 ) -> Result<(), &'static str> {
     let old = KEYS.get();
     let ids = IDS.get();
-    let mut next = [0; 4];
+    let mut next = [0; 5];
     let mut added = Vec::new();
     let result = (|| {
         for (i, key) in keys.iter().enumerate() {
@@ -301,7 +307,7 @@ fn replace(
             if let Some(j) = old.iter().position(|k| k == key) {
                 next[i] = ids[j];
             } else {
-                let id = (1..=8)
+                let id = (1..=10)
                     .find(|id| !ids.contains(id) && !added.contains(id))
                     .unwrap();
                 if !register(hwnd, id, key.unwrap()) {
@@ -333,10 +339,11 @@ fn replace(
     Ok(())
 }
 pub fn init(hwnd: HWND) {
-    let mut keys = [None; 4];
-    let ids = [1, 2, 3, 4];
+    let mut keys = [None; 5];
+    let ids = [1, 2, 3, 4, 5];
     let saved = KEY_NAMES.map(|name| Shortcut::parse(&setting(name)));
-    for i in [1, 2, 3, 0] {
+    // An existing region binding takes precedence over the new repeat default.
+    for i in [1, 2, 3, 0, 4] {
         let candidates = if i == 0 {
             &FALLBACKS[..]
         } else {
@@ -372,6 +379,7 @@ pub fn menu(hwnd: HWND) {
             ("Entire desktop", 2),
             ("Active window", 0),
             ("Pick a color", 6),
+            ("Repeat last region", 8),
         ]
         .into_iter()
         .enumerate()
@@ -389,6 +397,25 @@ pub fn menu(hwnd: HWND) {
                 if id == 0 { MF_DISABLED } else { MF_STRING },
                 id,
                 wide(&text).as_ptr(),
+            );
+        }
+        if crate::delay_pending() {
+            AppendMenuW(m, MF_STRING, 9, wide("Cancel delayed capture").as_ptr());
+        } else {
+            let delays = CreatePopupMenu();
+            for seconds in [3, 5, 10] {
+                AppendMenuW(
+                    delays,
+                    MF_STRING,
+                    40 + seconds,
+                    wide(&format!("{seconds} seconds")).as_ptr(),
+                );
+            }
+            AppendMenuW(
+                m,
+                MF_POPUP,
+                delays as usize,
+                wide("Delayed capture").as_ptr(),
             );
         }
         let recent = crate::color::recent();
@@ -430,6 +457,7 @@ pub fn menu(hwnd: HWND) {
         AppendMenuW(m, MF_STRING, 5, wide("Exit Skrinsut").as_ptr());
         SetForegroundWindow(hwnd);
         let pos = pointer();
+        crate::MODAL.set(true);
         let result = TrackPopupMenu(
             m,
             TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -439,6 +467,7 @@ pub fn menu(hwnd: HWND) {
             hwnd,
             null(),
         );
+        crate::MODAL.set(false);
         DestroyMenu(m);
         PostMessageW(hwnd, WM_NULL, 0, 0);
         match result {
@@ -451,6 +480,11 @@ pub fn menu(hwnd: HWND) {
                 if let Err(msg) = result {
                     crate::error(hwnd, msg);
                 }
+            }
+            43 | 45 | 50 => crate::schedule(hwnd, (result - 40) as u32),
+            9 => crate::cancel_delay(hwnd),
+            8 => {
+                PostMessageW(hwnd, BEGIN, 5, 0);
             }
             7 => crate::pin::close_all(),
             6 => {
@@ -507,21 +541,21 @@ mod tests {
             };
             let b = Shortcut { key: VK_F23, ..a };
             assert!(register(hwnd, 1, a));
-            let initial = [Some(a), None, None, None];
+            let initial = [Some(a), None, None, None, None];
             KEYS.set(initial);
-            IDS.set([1, 2, 3, 4]);
+            IDS.set([1, 2, 3, 4, 5]);
             assert!(register(hwnd, 2, b));
-            let pair = [Some(a), Some(b), None, None];
+            let pair = [Some(a), Some(b), None, None, None];
             assert!(replace(hwnd, pair, || panic!("busy")).is_err());
             assert_ne!(UnregisterHotKey(hwnd, 2), 0);
             assert!(replace(hwnd, pair, || Err("Save failed")).is_err());
             assert_eq!(KEYS.get(), initial);
             assert!(replace(hwnd, pair, || Ok(())).is_ok());
             assert_eq!(hotkey_mode(1), Some(1));
-            assert!(replace(hwnd, [Some(a), Some(a), None, None], || Ok(())).is_err());
-            assert!(replace(hwnd, [Some(b), Some(a), None, None], || Ok(())).is_ok());
+            assert!(replace(hwnd, [Some(a), Some(a), None, None, None], || Ok(())).is_err());
+            assert!(replace(hwnd, [Some(b), Some(a), None, None, None], || Ok(())).is_ok());
             assert_eq!(hotkey_mode(1), Some(2));
-            replace(hwnd, [None; 4], || Ok(())).unwrap();
+            replace(hwnd, [None; 5], || Ok(())).unwrap();
             DestroyWindow(hwnd);
         }
     }

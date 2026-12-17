@@ -61,7 +61,8 @@ pub struct Session {
     pub bounds: Area,
     pub editor: Editor,
     original: Surface,
-    dimmed: Surface,
+    dirty: Area,
+    dim: u32,
     frame: Surface,
     monitor: Area,
     scale: f32,
@@ -75,6 +76,7 @@ pub struct Session {
     focus: Pt,
     sampled: Option<Surface>,
     swatches: Vec<u32>,
+    dimensions: Option<crate::dimensions::Dimensions>,
 }
 impl Session {
     pub fn capture(mode: usize) -> Option<Self> {
@@ -87,7 +89,13 @@ impl Session {
             );
             let mut editor = Editor::new(b.w, b.h);
             if mode != 4 {
-                prefs::restore(&mut editor, b, mode == 1);
+                prefs::restore(&mut editor, b, matches!(mode, 1 | 5));
+            }
+            if mode == 5 {
+                if let Some((_, crop)) = crate::LAST_REGION.get().filter(|(bounds, _)| *bounds == b)
+                {
+                    editor.crop = Some(crop);
+                }
             }
             if mode == 2 {
                 editor.all()
@@ -108,21 +116,17 @@ impl Session {
                 draw_cursor(&original, b);
             }
             let alpha = [0, 64, 102, 140, 179][prefs::get().dim];
-            let dimmed = Surface::new(b.w, b.h)?;
             let frame = Surface::new(b.w, b.h)?;
-            if !dimmed.copy(&original, editor.bounds, pt(0, 0)) {
-                return None;
-            }
-            Canvas::new(&dimmed)?.fill(editor.bounds, (alpha << 24) | 0x09090b);
             let mut this = Self {
-                region_mode: mode == 1,
+                region_mode: matches!(mode, 1 | 5),
                 wheel: 0,
                 hover_start: None,
                 destination: crate::cloud::destination(),
                 bounds: b,
                 editor,
                 original,
-                dimmed,
+                dirty: rect(0, 0, b.w, b.h),
+                dim: (alpha << 24) | 0x09090b,
                 frame,
                 monitor: rect(0, 0, b.w, b.h),
                 scale: 1.,
@@ -136,6 +140,7 @@ impl Session {
                 focus: pt(0, 0),
                 sampled: None,
                 swatches: Vec::new(),
+                dimensions: None,
             };
             this.focus = this.local(pointer());
             this.update_monitor();
@@ -190,7 +195,7 @@ impl Session {
         (5. * self.scale) as i32
     }
     fn bar(&self) -> Option<Toolbar> {
-        if self.editor.dragging() || self.hide_controls {
+        if self.editor.dragging() || self.hide_controls || self.dimensions.is_some() {
             return None;
         }
         let mut bar = Toolbar::new(
@@ -216,6 +221,7 @@ impl Session {
         Some(rect(self.bounds.x + c.x, self.bounds.y + c.y, c.w, c.h))
     }
     pub fn picker(&mut self) -> bool {
+        self.dimensions = None;
         if self.editor.dragging() {
             return false;
         }
@@ -248,10 +254,66 @@ impl Session {
     pub fn sample(&self) -> Option<u32> {
         color::sample(self.sampled.as_ref().unwrap_or(&self.original), self.focus)
     }
-    pub fn paint(&self, dc: HDC) {
+    // The frame retains the dimmed background. Restore only the parts touched
+    // by the previous overlay, skipping the crop we are about to redraw.
+    fn restore_background(&self) {
+        let strips = self.dirty.outside(self.editor.crop.unwrap_or_default());
+        for r in strips {
+            if r.w > 0 && r.h > 0 {
+                self.frame.copy(&self.original, r, pt(r.x, r.y));
+            }
+        }
+        if self.dim >> 24 != 0 {
+            if let Some(g) = Canvas::new(&self.frame) {
+                for r in strips {
+                    g.fill(r, self.dim);
+                }
+            }
+        }
+    }
+    fn damage(&self, bar: Option<&Toolbar>) -> Area {
+        let e = &self.editor;
+        let Some(c) = e.crop else { return e.bounds };
+        // These overlays can extend beyond the selection on any monitor.
+        if self.dimensions.is_some()
+            || (self.magnify && e.adjusting())
+            || e.draft
+                .as_ref()
+                .is_some_and(|m| matches!(m.tool, Tool::Blur | Tool::Pixelate | Tool::Redact))
+        {
+            return e.bounds;
+        }
+        let mut r = c.union(ui::badge(c, self.monitor, self.scale));
+        if let Some(bar) = bar {
+            r = r.union(bar.panel);
+            if let Some(pop) = bar.popup {
+                r = r.union(pop);
+            } else if self.hover.is_some() {
+                // Include tooltips, including long server names.
+                let pad = (40. * self.scale).ceil() as i32;
+                r = r.union(rect(
+                    self.monitor.x,
+                    bar.panel.y - pad,
+                    self.monitor.w,
+                    bar.panel.h + 2 * pad,
+                ));
+            }
+        }
+        let pad = (8. * self.scale).ceil() as i32;
+        let x = (r.x - pad).max(0);
+        let y = (r.y - pad).max(0);
+        rect(
+            x,
+            y,
+            (r.right() + pad).min(e.bounds.w) - x,
+            (r.bottom() + pad).min(e.bounds.h) - y,
+        )
+    }
+    pub fn paint(&mut self, dc: HDC) {
         let e = &self.editor;
         if self.picking {
             let src = self.sampled.as_ref().unwrap_or(&self.original);
+            self.dirty = e.bounds;
             self.frame.copy(src, e.bounds, pt(0, 0));
             Loupe {
                 focus: self.focus,
@@ -261,7 +323,9 @@ impl Session {
             }
             .draw(src, &self.frame, e.bounds);
         } else {
-            self.frame.copy(&self.dimmed, e.bounds, pt(0, 0));
+            let bar = self.bar();
+            self.restore_background();
+            self.dirty = self.damage(bar.as_ref());
             if let Some(c) = e.crop {
                 self.frame.copy(&self.original, c, pt(c.x, c.y));
                 if !self.frame.compose(e, pt(0, 0), true) {
@@ -272,14 +336,12 @@ impl Session {
             }
             if !self.hide_controls || e.crop.is_none() || e.adjusting() {
                 if let Some(g) = Canvas::ui(&self.frame) {
-                    ui::overlay(
-                        &g,
-                        e,
-                        self.monitor,
-                        self.scale,
-                        self.bar().as_ref(),
-                        self.hover,
-                    )
+                    ui::overlay(&g, e, self.monitor, self.scale, bar.as_ref(), self.hover)
+                }
+            }
+            if let (Some(d), Some(c)) = (&self.dimensions, e.crop) {
+                if let Some(g) = Canvas::ui(&self.frame) {
+                    d.draw(&g, c, e.bounds, self.monitor, self.scale);
                 }
             }
             if self.magnify && (e.adjusting() || e.crop.is_none()) {
@@ -306,11 +368,33 @@ impl Session {
             );
         }
     }
+    fn hit(&self, p: Pt) -> Option<Action> {
+        let bar = self.bar()?;
+        bar.hit(p).or_else(|| {
+            ui::badge(self.editor.crop?, self.monitor, self.scale)
+                .has(p)
+                .then_some(Action::Dimensions)
+        })
+    }
+    fn resize(&mut self, result: crate::dimensions::Result) {
+        match result {
+            crate::dimensions::Result::Editing => return,
+            crate::dimensions::Result::Cancel => {}
+            crate::dimensions::Result::Apply(c) => {
+                self.editor.crop = Some(c);
+                self.update_monitor();
+            }
+        }
+        self.dimensions = None;
+    }
     pub fn cursor(&self, p: Pt) -> *const u16 {
         if self.picking {
             return IDC_CROSS;
         }
-        if self.bar().and_then(|b| b.hit(p)).is_some() {
+        if self.dimensions.is_some() {
+            return IDC_ARROW;
+        }
+        if self.hit(p).is_some() {
             return IDC_HAND;
         }
         if let Some(c) = self.editor.crop {
@@ -350,7 +434,7 @@ impl Session {
             return true;
         }
         let old = self.hover;
-        self.hover = self.bar().and_then(|b| b.hit(p));
+        self.hover = self.hit(p);
         if self.magnify && self.editor.crop.is_none() {
             self.update_monitor();
             return true;
@@ -368,7 +452,12 @@ impl Session {
         if self.picking {
             return Some(Action::Sample);
         }
-        if let Some(a) = self.bar().and_then(|b| b.hit(p)) {
+        if let (Some(d), Some(c)) = (&mut self.dimensions, self.editor.crop) {
+            let result = d.click(p, c, self.editor.bounds, self.monitor, self.scale);
+            self.resize(result);
+            return None;
+        }
+        if let Some(a) = self.hit(p) {
             return Some(a);
         }
         self.hover = None;
@@ -386,22 +475,27 @@ impl Session {
             .is_some_and(|t| t.elapsed().as_millis() < 96)
     }
     pub fn over_upload(&self, p: Pt) -> bool {
-        !self.picking && self.bar().and_then(|b| b.hit(p)) == Some(Action::Upload)
+        !self.picking && self.hit(p) == Some(Action::Upload)
     }
     pub fn double_click(&self, p: Pt) -> bool {
-        prefs::get().double_click
+        self.dimensions.is_none()
+            && prefs::get().double_click
             && !self.picking
             && !self.editor.dragging()
             && self.menu.is_none()
             && self.editor.tool == Tool::Move
-            && self.bar().and_then(|b| b.hit(p)).is_none()
+            && self.hit(p).is_none()
             && self
                 .editor
                 .crop
                 .is_some_and(|r| r.has(p) && r.edge(p, self.radius()).is_none())
     }
     pub fn scroll(&mut self, delta: i32) {
-        if self.picking || self.editor.dragging() || self.editor.crop.is_none() {
+        if self.dimensions.is_some()
+            || self.picking
+            || self.editor.dragging()
+            || self.editor.crop.is_none()
+        {
             return;
         }
         self.wheel += delta;
@@ -432,6 +526,11 @@ impl Session {
     }
     pub fn key(&mut self, k: u16) -> Option<Action> {
         use Action::*;
+        if let (Some(d), Some(c)) = (&mut self.dimensions, self.editor.crop) {
+            let result = d.key(k, c, self.editor.bounds);
+            self.resize(result);
+            return None;
+        }
         if self.picking {
             match k {
                 VK_ESCAPE | VK_I => {
@@ -497,6 +596,7 @@ impl Session {
         if down(VK_CONTROL) {
             return match k {
                 VK_C => Some(Copy),
+                VK_S if down(VK_SHIFT) => Some(CopySave),
                 VK_S => Some(Save),
                 VK_D => Some(Upload),
                 VK_P => Some(Pin),
@@ -531,6 +631,9 @@ impl Session {
             VK_L => Some(Pick(Tool::Line)),
             VK_A => Some(Pick(Tool::Arrow)),
             VK_R => Some(Pick(Tool::Box)),
+            VK_E => Some(Pick(Tool::Ellipse)),
+            VK_N => Some(Pick(Tool::Number)),
+            VK_F2 => Some(Dimensions),
             VK_H => Some(Pick(Tool::Highlight)),
             VK_T => Some(Pick(Tool::Text)),
             VK_B => Some(Pick(Tool::Blur)),
@@ -587,7 +690,12 @@ impl Session {
                 .unwrap_or_default();
         }
         match a {
-            Palette | Size => {
+            Dimensions => {
+                e.commit();
+                self.hide_controls = false;
+                self.dimensions = e.crop.map(crate::dimensions::Dimensions::new);
+            }
+            Palette | Shapes | Privacy => {
                 if prev != Some(a) {
                     self.menu = Some(a)
                 }

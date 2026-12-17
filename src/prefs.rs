@@ -136,7 +136,7 @@ pub fn sound() {
     }
 }
 
-const TOOLS: [Tool; 10] = [
+const TOOLS: [Tool; 12] = [
     Tool::Move,
     Tool::Pen,
     Tool::Line,
@@ -147,6 +147,8 @@ const TOOLS: [Tool; 10] = [
     Tool::Blur,
     Tool::Pixelate,
     Tool::Redact,
+    Tool::Ellipse,
+    Tool::Number,
 ];
 pub fn remember(e: &Editor, b: Area, region: bool) {
     let opts = get();

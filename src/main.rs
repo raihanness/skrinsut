@@ -2,6 +2,7 @@
 mod cloud;
 mod color;
 mod dialog;
+mod dimensions;
 mod editor;
 mod effects;
 mod graphics;
@@ -47,6 +48,8 @@ fn error(hwnd: HWND, msg: &str) {
 thread_local! {
  static CURRENT:RefCell<Option<Session>>=const{RefCell::new(None)};
  static MODAL:Cell<bool>=const{Cell::new(false)};
+ static LAST_REGION:Cell<Option<(editor::Area,editor::Area)>>=const{Cell::new(None)};
+ static DELAY:Cell<Option<std::time::Instant>>=const{Cell::new(None)};
  static TASKBAR:Cell<u32>=const{Cell::new(u32::MAX)};
 }
 // Window messages may nest during focus changes, mouse capture and native dialogs.
@@ -56,6 +59,41 @@ fn with_session<T>(f: impl FnOnce(&mut Session) -> T) -> Option<T> {
 }
 fn active() -> bool {
     CURRENT.with_borrow(Option::is_some)
+}
+// Keep only coordinates for repeat. Canceled edits never replace the last capture.
+fn complete(hwnd: HWND) {
+    with_session(|s| {
+        if s.region_mode {
+            if let Some(c) = s.editor.crop {
+                LAST_REGION.set(Some((s.bounds, c)));
+            }
+        }
+    });
+    dismiss(hwnd);
+}
+
+const DELAY_TIMER: usize = 2;
+fn delay_pending() -> bool {
+    DELAY.get().is_some()
+}
+fn cancel_delay(hwnd: HWND) {
+    if DELAY.take().is_some() {
+        unsafe {
+            KillTimer(hwnd, DELAY_TIMER);
+        }
+    }
+}
+fn schedule(hwnd: HWND, seconds: u32) {
+    if active() || MODAL.get() {
+        return;
+    }
+    cancel_delay(hwnd);
+    let duration = std::time::Duration::from_secs(seconds.into());
+    if unsafe { SetTimer(hwnd, DELAY_TIMER, seconds * 1000, None) } != 0 {
+        DELAY.set(Some(std::time::Instant::now() + duration));
+    } else {
+        error(hwnd, "Could not start the capture timer.");
+    }
 }
 fn dismiss(hwnd: HWND) {
     unsafe {
@@ -83,6 +121,7 @@ fn dismiss(hwnd: HWND) {
     }
 }
 fn begin(hwnd: HWND, mode: usize) {
+    cancel_delay(hwnd);
     unsafe {
         if cloud::busy() {
             tray::notice(hwnd, "An upload is still in progress.");
@@ -170,7 +209,7 @@ fn action(hwnd: HWND, cmd: Action) {
                 });
             }
         }
-        Action::Copy | Action::Save | Action::QuickSave | Action::Pin => {
+        Action::Copy | Action::Save | Action::QuickSave | Action::CopySave | Action::Pin => {
             if !with_session(|s| s.editor.crop.is_some()).unwrap_or(false) {
                 return;
             }
@@ -178,6 +217,13 @@ fn action(hwnd: HWND, cmd: Action) {
             let mut opened_pin = None;
             let result = match with_session(Session::output).flatten() {
                 None => Err("Could not render the selection."),
+                Some(img) if cmd == Action::CopySave => output::quick(&img).and_then(|_| {
+                    if img.clipboard(hwnd) {
+                        Ok(true)
+                    } else {
+                        Err("Screenshot saved. The clipboard is busy. Press Ctrl+C to retry copying.")
+                    }
+                }),
                 Some(img) if cmd == Action::QuickSave => output::quick(&img),
                 Some(img) if cmd == Action::Save => session::save_dialog(hwnd, &img),
                 Some(img) if cmd == Action::Pin => with_session(|s| s.pin_bounds())
@@ -198,9 +244,9 @@ fn action(hwnd: HWND, cmd: Action) {
             };
             match result {
                 Ok(true) => {
-                    dismiss(hwnd);
+                    complete(hwnd);
                     if cmd != Action::Pin {
-                        feedback(hwnd, cmd == Action::Copy);
+                        feedback(hwnd, cmd);
                     }
                     if let Some(pin) = opened_pin {
                         unsafe {
@@ -218,15 +264,15 @@ fn action(hwnd: HWND, cmd: Action) {
         }
     }
 }
-fn feedback(hwnd: HWND, copy: bool) {
+fn feedback(hwnd: HWND, cmd: Action) {
     prefs::sound();
     if prefs::get().feedback {
         tray::feedback(
             hwnd,
-            if copy {
-                "Screenshot copied"
-            } else {
-                "Screenshot saved"
+            match cmd {
+                Action::Copy => "Screenshot copied",
+                Action::CopySave => "Screenshot copied and saved",
+                _ => "Screenshot saved",
             },
         );
     }
@@ -257,7 +303,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     WM_LBUTTONUP => {
                         PostMessageW(hwnd, tray::BEGIN, 1, 0);
                     }
-                    WM_RBUTTONUP => tray::menu(hwnd),
+                    WM_RBUTTONUP => {
+                        tray::menu(hwnd);
+                    }
                     _ => (),
                 }
             }
@@ -265,6 +313,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         }
         WM_SETTINGCHANGE => {
             prefs::set(prefs::get());
+            return 0;
+        }
+        WM_TIMER if w == DELAY_TIMER => {
+            if let Some(due) = DELAY.get() {
+                // A queued tick can belong to a previous, canceled countdown.
+                let left = due.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    cancel_delay(hwnd);
+                    if !MODAL.get() && !active() {
+                        begin(hwnd, 1);
+                    }
+                } else if SetTimer(hwnd, DELAY_TIMER, left.as_millis().max(1) as u32, None) == 0 {
+                    cancel_delay(hwnd);
+                }
+            }
             return 0;
         }
         WM_TIMER if w == 1 => {

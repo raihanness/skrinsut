@@ -24,11 +24,12 @@ pub const FALLBACKS: [Shortcut; 4] = [
     Shortcut::new(MOD_CONTROL | MOD_ALT, VK_S),
     Shortcut::new(MOD_CONTROL | MOD_SHIFT, VK_4),
 ];
-pub const DEFAULTS: [Shortcut; 4] = [
+pub const DEFAULTS: [Shortcut; 5] = [
     FALLBACKS[0],
     Shortcut::new(MOD_SHIFT, VK_SNAPSHOT),
     Shortcut::new(MOD_ALT, VK_SNAPSHOT),
     Shortcut::new(MOD_CONTROL | MOD_ALT, VK_I),
+    Shortcut::new(MOD_CONTROL, VK_SNAPSHOT),
 ];
 const MASK: u32 = MOD_CONTROL | MOD_SHIFT | MOD_ALT | MOD_WIN;
 
@@ -188,6 +189,7 @@ fn paint(hwnd: HWND, dc: HDC, bounds: RECT) {
                 "Entire desktop",
                 "Active window",
                 "Pick a color",
+                "Repeat last region",
             ][state.index],
             scale(18),
             INK,

@@ -4,7 +4,7 @@ A small screenshot tool for Windows. Press **Print Screen**, drag over what you 
 
 [Download for Windows x64](https://github.com/raihanness/skrinsut/releases) · [All shortcuts](docs/shortcuts.md) · [Host your own gallery](cloud/README.md)
 
-![An edited capture with a highlight, an arrow and a palette sampled from the selection](docs/preview.png)
+![An edited capture with numbered markers, an ellipse and the compact toolbar](docs/preview.png)
 
 ## Getting started
 
@@ -18,7 +18,7 @@ After your first capture, look for the **S** in the system tray. Click it to cap
 | --- | --- |
 | General | Start at sign-in, sounds, copy and save notifications, automatic link copying and upload previews |
 | Capture | Quick copy or save, include the pointer, remember your selection or drawing tools, double-click to copy |
-| Hotkeys | Record a different shortcut for region, desktop, active window or color picker |
+| Hotkeys | Change shortcuts for region, desktop, active window, color picker or repeat region |
 | Output | Save folder, filename pattern, PNG, JPEG with adjustable quality or lossless WebP |
 | Appearance | Dark, light or Windows theme, accent color, overlay darkness and toolbar animation |
 | Cloud | Server profiles, link expiry and a password prompt before uploading |
@@ -33,9 +33,14 @@ In **About**, click **Check for updates** to see the latest version next to your
 | What you want to do | How |
 | --- | --- |
 | Select an area | Press **Print Screen** and drag. Pull an edge to resize. |
+| Repeat the last region | **Ctrl+Print Screen** takes a fresh capture and opens it for review. |
+| Capture a menu or tooltip | Right-click the tray icon and choose **Delayed capture** for 3, 5 or 10 seconds. |
+| Set an exact size | Click the size badge or press **F2**. Type the width, press **Tab**, enter the height and press **Enter**. |
 | Capture all displays or the active window | **Shift+Print Screen** or **Alt+Print Screen** |
-| Point something out | Use the pen, line, arrow, rectangle, highlighter or text tool. Hold **Shift** to straighten a line. |
-| Hide private details | Press **D** and drag a solid black box over them. **B** blurs and **X** pixelates. |
+| Point something out | Press **N** for numbered markers. Open **Shapes** for rectangles, ellipses and lines. Hold **Shift** while drawing an ellipse to make a circle. |
+| Annotate | Use the pen, arrow, highlighter or text tool. The color menu also controls stroke width. |
+| Copy and save together | **Ctrl+Shift+S** copies the edited selection and saves it using your Output settings. |
+| Hide private details | Open **Privacy** or press **D** and drag a solid black box over them. **B** blurs and **X** pixelates. |
 | Undo or redo | **Ctrl+Z** or **Ctrl+Y** |
 | Keep a reference on screen | **Ctrl+P** pins the crop above other windows. Drag to move, scroll to zoom or double-click to close. |
 | Cancel | Press **Esc** or right-click away from the Upload button. |

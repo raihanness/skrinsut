@@ -56,7 +56,11 @@ try {
             [void][SkrinsutTest]::PostMessage($window,0x201,1,(100+100*65536))
             [void][SkrinsutTest]::PostMessage($window,0x200,1,(740+450*65536))
             [void][SkrinsutTest]::PostMessage($window,0x202,0,(740+450*65536))
-            foreach ($key in @(65,66,88,68)) {
+            # Change the dimensions to 640 by 360 using the in-place editor.
+            foreach ($key in @(113,54,52,48,9,51,54,48,13)) {
+                [void][SkrinsutTest]::PostMessage($window,0x100,$key,0)
+            }
+            foreach ($key in @(65,69,78,66,88,68)) {
                 [void][SkrinsutTest]::PostMessage($window,0x100,$key,0)
                 [void][SkrinsutTest]::PostMessage($window,0x201,1,(200+200*65536))
                 [void][SkrinsutTest]::PostMessage($window,0x202,0,(400+250*65536))

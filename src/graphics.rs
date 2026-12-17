@@ -427,6 +427,11 @@ impl Canvas {
             gp::GdipFillEllipseI(self.0, b, p.x - r, p.y - r, r * 2, r * 2);
         })
     }
+    pub fn ellipse(&self, r: Area, color: u32, width: f32) {
+        self.pen(color, width, |pen| unsafe {
+            gp::GdipDrawEllipseI(self.0, pen, r.x, r.y, r.w, r.h);
+        })
+    }
     pub fn outline(&self, r: Area, c: u32, w: f32) {
         self.pen(c, w, |pen| unsafe {
             gp::GdipDrawRectangleI(self.0, pen, r.x, r.y, r.w, r.h);
@@ -554,6 +559,35 @@ impl Canvas {
                 Tool::Move | Tool::Blur | Tool::Pixelate | Tool::Redact => (),
                 Tool::Line | Tool::Pen => self.line(&m.path, m.color, w),
                 Tool::Arrow => self.arrow(a, b, m.color, w),
+                Tool::Ellipse => self.ellipse(Area::between(a, b), m.color, w),
+                Tool::Number => {
+                    let size = 12 + m.width * 2;
+                    let radius = size * (m.text.len().max(2) as i32 + 2) / 5;
+                    let [_, r, g, b] = m.color.to_be_bytes();
+                    let ink = if 299 * r as u32 + 587 * g as u32 + 114 * b as u32 > 145000 {
+                        0xff111113
+                    } else {
+                        0xffffffff
+                    };
+                    self.dot(a, radius + 2, ink);
+                    self.dot(a, radius, m.color);
+                    self.draw_text(
+                        rect(
+                            a.x - origin.x - radius,
+                            a.y - origin.y - radius,
+                            2 * radius,
+                            2 * radius,
+                        ),
+                        &m.text,
+                        TextOpt {
+                            size,
+                            color: ink,
+                            bold: true,
+                            flags: DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+                            crop: Some(rect(c.x - origin.x, c.y - origin.y, c.w, c.h)),
+                        },
+                    );
+                }
                 Tool::Box => self.outline(Area::between(a, b), m.color, w),
                 Tool::Highlight => {
                     self.line(&m.path, (m.color & 0xffffff) | 0x78000000, 10. + w * 3.)

@@ -42,8 +42,8 @@ const REGION: i32 = 27;
 const TOOLS: i32 = 28;
 const DOUBLE: i32 = 29;
 const CHANGE: i32 = 30;
-const LAST_KEY: i32 = 33;
-const THUMB: i32 = 34;
+const LAST_KEY: i32 = 34;
+const THUMB: i32 = 37;
 const PROTECT: i32 = 35;
 const ANIMATE: i32 = 36;
 const SERVER: i32 = 40;
@@ -159,10 +159,11 @@ const ROWS: &[(i32, i32, &str, i32, i32, i32, i32)] = &[
         552,
         36,
     ),
-    (HOTKEYS, CHANGE, "Region", 256, 102, 332, 42),
-    (HOTKEYS, 31, "Entire desktop", 256, 159, 332, 42),
-    (HOTKEYS, 32, "Active window", 256, 216, 332, 42),
-    (HOTKEYS, LAST_KEY, "Color picker", 256, 273, 332, 42),
+    (HOTKEYS, CHANGE, "Region", 256, 98, 332, 42),
+    (HOTKEYS, 31, "Entire desktop", 256, 149, 332, 42),
+    (HOTKEYS, 32, "Active window", 256, 200, 332, 42),
+    (HOTKEYS, 33, "Color picker", 256, 251, 332, 42),
+    (HOTKEYS, LAST_KEY, "Repeat last region", 256, 302, 332, 42),
     (OUTPUT, FOLDER, "Choose folder", 24, 90, 460, 40),
     (OUTPUT, CLEAR, "Reset", 490, 90, 98, 40),
     (OUTPUT, FORMAT, "Format", 24, 176, 300, 40),
@@ -500,12 +501,13 @@ unsafe fn paint(hwnd: HWND, dc: HDC, bounds: RECT) {
                     "Entire desktop",
                     "Active window",
                     "Pick a color",
+                    "Repeat last region",
                 ]
                 .iter()
                 .enumerate()
                 {
                     g.ui_text(
-                        rect(s(27), s(102 + i as i32 * 57), s(204), s(42)),
+                        rect(s(27), s(98 + i as i32 * 51), s(204), s(42)),
                         name,
                         s(14),
                         INK,
@@ -640,7 +642,7 @@ unsafe fn paint_control(hwnd: HWND, id: i32, item: &DRAWITEMSTRUCT) {
                     g.raw(|| g.fill(rect(s(10), h - s(2), w - s(20), s(2)), prefs::accent()));
                 }
             }
-            START..=DOUBLE | THUMB..=ANIMATE => {
+            START..=DOUBLE | PROTECT..=THUMB => {
                 let checked = GetWindowLongPtrW(child, GWLP_USERDATA) != 0;
                 let b = rect(s(4), s(10), s(16), s(16));
                 if checked {
@@ -737,7 +739,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }
         WM_DRAWITEM if l != 0 => {
             let id = w as i32;
-            if matches!(id,GENERAL..=ABOUT|START..=ANIMATE|SERVER|EXPIRY|MODE..=FOLDER) {
+            if matches!(id,GENERAL..=ABOUT|START..=THUMB|SERVER|EXPIRY|MODE..=FOLDER) {
                 paint_control(hwnd, id, &*(l as *const DRAWITEMSTRUCT));
             } else if matches!(id, REPO | UPDATES) {
                 let mut text = [0u16; 64];

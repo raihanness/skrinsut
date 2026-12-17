@@ -188,13 +188,13 @@ impl Pin {
                 if !copied {
                     error(hwnd, "Could not copy the pinned image.")
                 } else {
-                    crate::feedback(hwnd, true)
+                    crate::feedback(hwnd, crate::Action::Copy)
                 }
             }
             2 => {
                 self.busy.set(true);
                 match session::save_dialog(hwnd, &self.image) {
-                    Ok(true) => crate::feedback(hwnd, false),
+                    Ok(true) => crate::feedback(hwnd, crate::Action::Save),
                     Ok(false) => (),
                     Err(msg) => error(hwnd, msg),
                 }

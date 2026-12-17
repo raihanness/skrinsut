@@ -9,6 +9,22 @@
 
 Skrinsut stays in the notification area after a capture. Look for the white **S** between two capture corners, sometimes under the taskbar's hidden icons arrow. Left-click for another capture. Right-click to open **Settings** or exit. **General → Start Skrinsut at sign-in** is off by default. Launch with `--tray` for a quiet start.
 
+## Precise and timed captures
+
+- **Exact size** — Click the pencil on the size badge or press **F2**. Type a width, press **Tab** or **X**, then type the height. **Enter** applies the change and **Esc** cancels it. The crop moves inward if necessary to fit the desktop. This changes the selected area without scaling the image.
+- **Repeat last region** — Press **Ctrl+Print Screen** or choose **Repeat last region** in the tray. Skrinsut takes a fresh screenshot and opens the same region for review, even with quick capture enabled. Annotations and redactions start empty. Skrinsut remembers the coordinates for the session after you copy, save, pin or start uploading a region. It can also use a saved selection if enabled. Without a matching region, drag a new one.
+- **Delayed capture** — Right-click the tray icon, choose **Delayed capture** and pick 3, 5 or 10 seconds. Open the menu or tooltip you want before the screen freezes. To stop the timer, choose **Cancel delayed capture** in the tray or start another capture.
+
+## Annotating a capture
+
+The toolbar groups **Shapes** (rectangle, ellipse and line) and **Privacy** (redact, blur and pixelate). Click the arrow beside either icon to see tool names and shortcuts. The color menu includes stroke width.
+
+![The Shapes menu with its keyboard shortcuts](shapes.png)
+
+Press **N** and click to number each step. Drag before releasing to adjust a marker's position. Use the wheel to size the next one. Undo removes the last step and reuses its number. Press **E** and drag to draw an ellipse, or hold **Shift** for a circle.
+
+**Ctrl+Shift+S** saves the selection in your configured folder and copies it to the clipboard. If the clipboard is busy, the file is already saved. Press **Ctrl+C** to retry copying.
+
 ## Quick capture
 
 In **Settings → Capture**, choose what happens after you drag a new region. **Edit first** is the default. **Copy immediately** sends it to your clipboard. **Save immediately** writes a file without a dialog. Hold **Ctrl** as you release to edit a single capture first. Moving or resizing the crop keeps the editor open.
@@ -90,12 +106,15 @@ Under **Settings → General**, turn off automatic link copying to keep your cli
 | Keys | Action |
 | --- | --- |
 | Print Screen (default) | Start a region capture |
+| Ctrl + Print Screen | Repeat the last region in the editor |
 | Shift + Print Screen | Select the whole virtual desktop |
 | Alt + Print Screen | Select the foreground window's bounds on the frozen desktop |
 | Ctrl+A | Select all displays while capturing |
 | V or Space + drag | Move the crop over the frozen image |
 | Arrow keys, Shift + arrow keys | Nudge the crop by 1 or 10 pixels |
+| F2 | Edit selection dimensions in pixels |
 | P, L, A, R | Pen, line, arrow, rectangle |
+| E, N | Ellipse, numbered marker |
 | H, T | Highlighter, text |
 | Shift + drag | Constrain lines and arrows, draw a square or straighten a stroke |
 | Mouse wheel or [ and ] | Change stroke width or text size before drawing |
@@ -104,6 +123,7 @@ Under **Settings → General**, turn off automatic link copying to keep your cli
 | Tab | Hide or show the toolbar and selection guides |
 | Enter | Finish typing, or copy the selection when finished |
 | Ctrl+C, Ctrl+S | Copy image, save a file |
+| Ctrl+Shift+S | Copy and quick save |
 | Ctrl+D | Upload the selection to [your own server](../cloud/README.md) and copy the link |
 
 If another app has taken your saved shortcut at startup, Skrinsut tries Print Screen, Ctrl+Shift+F12, Ctrl+Alt+S and Ctrl+Shift+4. The tray menu shows the active shortcut.

@@ -15,10 +15,13 @@ const PRIMARY_INK: u32 = 0xff111113;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Pick(Tool),
+    Shapes,
+    Privacy,
+    Dimensions,
+    CopySave,
     Palette,
     Color(u32),
     Swatch(u32),
-    Size,
     Width(i32),
     Undo,
     Redo,
@@ -36,6 +39,10 @@ use Action::*;
 impl Action {
     fn tip(self) -> (&'static str, &'static str) {
         match self {
+            Shapes => ("Shapes", ""),
+            Privacy => ("Privacy", ""),
+            Pick(Tool::Ellipse) => ("Ellipse", "E"),
+            Pick(Tool::Number) => ("Number", "N"),
             Pick(Tool::Move) => ("Move", "V"),
             Pick(Tool::Pen) => ("Pen", "P"),
             Pick(Tool::Line) => ("Line", "L"),
@@ -48,8 +55,7 @@ impl Action {
             Pick(Tool::Redact) => ("Redact", "D"),
             Picker => ("Pick color", "I"),
             Pin => ("Pin", "Ctrl+P"),
-            Palette => ("Color", ""),
-            Size => ("Stroke", "[ ]"),
+            Palette => ("Color and stroke", "[ ]"),
             Undo => ("Undo", "Ctrl+Z"),
             Redo => ("Redo", "Ctrl+Y"),
             Copy => ("Copy", "Ctrl+C"),
@@ -65,6 +71,7 @@ pub struct Toolbar {
     pub fade: u32,
     pub panel: Area,
     pub popup: Option<Area>,
+    menu: Option<Action>,
     buttons: Vec<(Action, Area)>,
     dividers: Vec<i32>,
     scale: f32,
@@ -72,20 +79,20 @@ pub struct Toolbar {
 impl Toolbar {
     pub fn new(c: Area, monitor: Area, scale: f32, menu: Option<Action>, swatches: &[u32]) -> Self {
         use Tool::*;
-        let scale = scale.min((monitor.w - 16) as f32 / 796.);
+        let scale = scale.min((monitor.w - 16) as f32 / 690.);
         let s = |n: i32| (n as f32 * scale).round() as i32;
         let groups: &[&[Action]] = &[
             &[
                 Pick(Move),
                 Pick(Pen),
-                Pick(Line),
                 Pick(Arrow),
-                Pick(Box),
+                Shapes,
                 Pick(Highlight),
                 Pick(Text),
+                Pick(Number),
+                Privacy,
             ],
-            &[Pick(Blur), Pick(Pixelate), Pick(Redact)],
-            &[Picker, Palette, Size],
+            &[Picker, Palette],
             &[Undo, Redo],
             &[Pin, Save, Upload, Copy, Cancel],
         ];
@@ -98,7 +105,11 @@ impl Toolbar {
                 x += 9;
             }
             for &a in *group {
-                let w = if a == Copy { 76 } else { 34 };
+                let w = match a {
+                    Copy => 76,
+                    Shapes | Privacy | Palette => 44,
+                    _ => 34,
+                };
                 buttons.push((a, rect(s(x + 1), s(6), s(w - 2), s(32))));
                 x += w;
             }
@@ -117,30 +128,46 @@ impl Toolbar {
             r.y += panel.y;
         }
         let mut popup = None;
-        if let Some(kind @ (Palette | Size)) = menu {
-            let mid = buttons.iter().find(|(a, _)| *a == kind).unwrap().1.center();
-            let choices: Vec<_> = if kind == Palette {
-                COLORS
-                    .into_iter()
-                    .chain(
-                        crate::color::recent()
-                            .into_iter()
-                            .filter(|c| !COLORS.contains(c)),
-                    )
-                    .map(Color)
-                    .collect()
+        if let Some(kind @ (Shapes | Privacy)) = menu {
+            let tools = if kind == Shapes {
+                [Box, Ellipse, Line]
             } else {
-                [1, 2, 3, 5, 8, 12].into_iter().map(Width).collect()
+                [Redact, Blur, Pixelate]
             };
-            let w = s(16 + choices.len() as i32 * 28).max(s(
-                if kind == Palette && !swatches.is_empty() {
-                    300
-                } else {
-                    180
-                },
-            ));
-            let extra = kind == Palette && !swatches.is_empty();
-            let h = s(if extra { 80 } else { 44 });
+            let mid = buttons.iter().find(|(a, _)| *a == kind).unwrap().1.center();
+            let (w, h) = (s(160), s(114));
+            let y = if panel.bottom() + h + s(16) <= monitor.bottom() {
+                panel.bottom() + s(8)
+            } else {
+                panel.y - h - s(8)
+            };
+            let pop = rect(mid.x - w / 2, y, w, h).within(monitor.expand(-s(8)));
+            for (i, tool) in tools.into_iter().enumerate() {
+                buttons.push((
+                    Pick(tool),
+                    rect(pop.x + s(6), pop.y + s(6 + 34 * i as i32), w - s(12), s(32)),
+                ));
+            }
+            popup = Some(pop);
+        } else if menu == Some(Palette) {
+            let mid = buttons
+                .iter()
+                .find(|(a, _)| *a == Palette)
+                .unwrap()
+                .1
+                .center();
+            let choices: Vec<_> = COLORS
+                .into_iter()
+                .chain(
+                    crate::color::recent()
+                        .into_iter()
+                        .filter(|c| !COLORS.contains(c)),
+                )
+                .map(Color)
+                .collect();
+            let w = s((16 + choices.len() as i32 * 28).max(300));
+            let extra = !swatches.is_empty();
+            let h = s(if extra { 120 } else { 82 });
             let y = if panel.bottom() + h + s(8) < monitor.bottom() {
                 panel.bottom() + s(8)
             } else {
@@ -151,6 +178,14 @@ impl Toolbar {
                 buttons.push((
                     a,
                     rect(pop.x + s(8 + 28 * i as i32), pop.y + s(8), s(28), s(28)),
+                ));
+            }
+            let widths = [1, 2, 3, 5, 8, 12];
+            let start = pop.right() - s(8 + 28 * widths.len() as i32);
+            for (i, n) in widths.into_iter().enumerate() {
+                buttons.push((
+                    Width(n),
+                    rect(start + s(28 * i as i32), pop.bottom() - s(35), s(28), s(28)),
                 ));
             }
             if extra {
@@ -169,6 +204,7 @@ impl Toolbar {
             fade: 255,
             panel,
             popup,
+            menu,
             buttons,
             dividers,
             scale,
@@ -195,7 +231,10 @@ impl Toolbar {
             g.round(panel, s(12), PANEL);
             g.stroke_round(panel, s(12), BORDER, stroke_w);
         }
-        if let Some(r) = self.popup.filter(|r| r.h > s(60)) {
+        if let Some(r) = self
+            .popup
+            .filter(|r| self.menu == Some(Palette) && r.h > s(100))
+        {
             g.fill(rect(r.x + s(12), r.y + s(41), r.w - s(24), 1), DIVIDER);
             match hover {
                 Some(Swatch(c) | Color(c)) => {
@@ -220,6 +259,23 @@ impl Toolbar {
                 }
             }
         }
+        if let Some(r) = self.popup.filter(|_| self.menu == Some(Palette)) {
+            let y = r.bottom() - s(41);
+            g.fill(rect(r.x + s(12), y, r.w - s(24), 1), DIVIDER);
+            let width = if let Some(Width(w)) = hover {
+                w
+            } else {
+                e.width
+            };
+            g.ui_text(
+                rect(r.x + s(12), y + s(6), s(110), s(28)),
+                &format!("Stroke  {width} px"),
+                s(13),
+                SECONDARY,
+                false,
+                0,
+            );
+        }
         for &d in &self.dividers {
             g.fill(
                 rect(self.panel.x + d, self.panel.y + s(12), 1, s(20)),
@@ -227,7 +283,18 @@ impl Toolbar {
             );
         }
         for &(a, r) in &self.buttons {
-            let active = a == Pick(e.tool);
+            let icon = match a {
+                Shapes => Pick(match e.tool {
+                    Tool::Ellipse | Tool::Line => e.tool,
+                    _ => Tool::Box,
+                }),
+                Privacy => Pick(match e.tool {
+                    Tool::Blur | Tool::Pixelate => e.tool,
+                    _ => Tool::Redact,
+                }),
+                _ => a,
+            };
+            let active = icon == Pick(e.tool) || self.menu == Some(a) || a == Width(e.width);
             let disabled = (a == Undo && e.marks.is_empty() && !e.typing())
                 || (a == Redo && e.redo.is_empty());
             let over = Some(a) == hover;
@@ -256,12 +323,55 @@ impl Toolbar {
             if a == Copy {
                 mid.x -= s(19);
             }
+            if matches!(a, Shapes | Privacy | Palette) {
+                let x = r.right() - s(9);
+                g.line(
+                    &[
+                        pt(x - s(3), mid.y - s(1)),
+                        pt(x, mid.y + s(2)),
+                        pt(x + s(3), mid.y - s(1)),
+                    ],
+                    col,
+                    1.4 * self.scale,
+                );
+                mid.x -= s(5);
+            } else if matches!(a, Pick(_)) && self.popup.is_some_and(|pop| pop.has(mid)) {
+                let (label, key) = a.tip();
+                mid.x = r.x + s(17);
+                g.ui_text(
+                    rect(r.x + s(34), r.y, r.w - s(66), r.h),
+                    label,
+                    s(13),
+                    col,
+                    false,
+                    0,
+                );
+                g.keycap(
+                    rect(r.right() - s(26), r.y + s(7), s(19), s(18)),
+                    key,
+                    s(11),
+                    self.scale,
+                );
+            }
             let p = |x, y| pt(mid.x + s(x), mid.y + s(y));
             let line = |coords: &[(i32, i32)]| {
                 let points: Vec<_> = coords.iter().map(|&(x, y)| p(x, y)).collect();
                 g.line(&points, col, 1.5 * self.scale);
             };
-            match a {
+            match icon {
+                Pick(Tool::Number) => {
+                    g.ellipse(
+                        rect(mid.x - s(8), mid.y - s(8), s(16), s(16)),
+                        col,
+                        1.5 * self.scale,
+                    );
+                    line(&[(-2, -2), (0, -4), (0, 4)]);
+                }
+                Pick(Tool::Ellipse) => g.ellipse(
+                    rect(mid.x - s(8), mid.y - s(6), s(16), s(12)),
+                    col,
+                    1.5 * self.scale,
+                ),
                 Pick(Tool::Move) => {
                     // Leave space between the four heads, even at small scales.
                     line(&[(-9, 0), (9, 0)]);
@@ -355,8 +465,7 @@ impl Toolbar {
                     }
                     g.raw(|| g.dot(mid, s(7), c));
                 }
-                Size | Width(_) => {
-                    let n = if let Width(n) = a { n } else { e.width };
+                Width(n) => {
                     g.line(
                         &[p(-6, 0), p(6, 0)],
                         if a == Width(e.width) { INK } else { col },
@@ -415,7 +524,7 @@ impl Toolbar {
                     line(&[(-5, -5), (5, 5)]);
                     line(&[(-5, 5), (5, -5)]);
                 }
-                Blank | Sample | QuickSave => (),
+                Blank | Sample | QuickSave | CopySave | Dimensions | Shapes | Privacy => (),
             }
             let (mut label, key) = a.tip();
             let detail;
@@ -424,9 +533,6 @@ impl Toolbar {
                     "Upload to {}",
                     self.destination.as_deref().unwrap_or("cloud")
                 );
-                label = &detail;
-            } else if over && a == Size {
-                detail = format!("Stroke  {} px", e.width);
                 label = &detail;
             }
             if over && !label.is_empty() && self.popup.is_none() {
@@ -500,6 +606,21 @@ fn hint_layout(monitor: Area, dpi: f32) -> (Area, f32, usize) {
     (r, scale, count)
 }
 
+pub fn badge(c: Area, monitor: Area, scale: f32) -> Area {
+    let s = |n: i32| (n as f32 * scale).round() as i32;
+    let w = s((c.w.to_string().len() + c.h.to_string().len()) as i32 * 8 + 60);
+    let (x, y) = if c.y - s(36) >= monitor.y {
+        (c.x, c.y - s(32))
+    } else if c.right() + s(16) + w <= monitor.right() {
+        (c.right() + s(12), c.y)
+    } else if c.x - s(16) - w >= monitor.x {
+        (c.x - s(12) - w, c.y)
+    } else {
+        (c.x + s(8), c.y + s(8))
+    };
+    rect(x, y, w, s(24)).within(monitor.expand(-s(4)))
+}
+
 pub fn overlay(
     g: &Canvas,
     e: &Editor,
@@ -526,16 +647,22 @@ pub fn overlay(
             }
         }
         let title = format!("{} × {}", c.w, c.h);
-        let w = s(title.len() as i32 * 8 + 16);
-        let y = if c.y - s(36) > monitor.y {
-            c.y - s(32)
-        } else {
-            c.y + s(8)
-        };
-        let badge = rect(c.x, y, w, s(24)).within(monitor.expand(-s(4)));
-        g.round(badge, s(6), PANEL);
-        g.stroke_round(badge, s(6), BORDER, stroke_w);
-        g.ui_text(badge, &title, s(13), INK, false, 1);
+        let badge = badge(c, monitor, scale);
+        let hot = hover == Some(Dimensions);
+        g.round(badge, s(6), if hot { ACTIVE_BG } else { PANEL });
+        g.stroke_round(badge, s(6), if hot { SECONDARY } else { BORDER }, stroke_w);
+        g.ui_text(
+            rect(badge.x, badge.y, badge.w - s(16), badge.h),
+            &title,
+            s(13),
+            INK,
+            false,
+            1,
+        );
+        let mid = pt(badge.right() - s(13), badge.center().y);
+        let path = [(-4, 4), (-3, 1), (2, -4), (4, -2), (-1, 3), (-4, 4)]
+            .map(|(x, y)| pt(mid.x + s(x), mid.y + s(y)));
+        g.line(&path, if hot { INK } else { SECONDARY }, 1.25 * scale);
         if let Some(b) = bar {
             b.draw(g, e, hover, monitor);
         }
@@ -599,10 +726,21 @@ mod tests {
                 monitor,
                 rect(monitor.right() - 20, monitor.bottom() - 20, 18, 18),
             ] {
-                let bar = Toolbar::new(c, monitor, 1.5, Some(Palette), &COLORS[..6]);
-                for (a, r) in &bar.buttons {
-                    assert!(monitor.has(r.center()));
-                    assert_eq!(bar.hit(r.center()), Some(*a))
+                for scale in [1., 1.25, 1.5, 2.5] {
+                    for menu in [None, Some(Palette), Some(Shapes), Some(Privacy)] {
+                        let bar = Toolbar::new(c, monitor, scale, menu, &COLORS[..6]);
+                        assert!(bar.panel.x >= monitor.x && bar.panel.right() <= monitor.right());
+                        if menu.is_none() {
+                            assert_eq!(bar.buttons.len(), 17);
+                        }
+                        if let Some(pop) = bar.popup {
+                            assert!(pop.y >= bar.panel.bottom() || pop.bottom() <= bar.panel.y);
+                        }
+                        for (a, r) in &bar.buttons {
+                            assert!(monitor.has(r.center()));
+                            assert_eq!(bar.hit(r.center()), Some(*a))
+                        }
+                    }
                 }
             }
         }

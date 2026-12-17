@@ -1,6 +1,6 @@
 //! Desktop configuration holds an upload-only key. Only the flattened crop
 //! crosses the network, and a redirect can never forward the key elsewhere.
-use crate::{color, dismiss, error, tray, wide, with_session, Session, MODAL};
+use crate::{color, complete, error, tray, wide, with_session, Session, MODAL};
 use std::{
     cell::{Cell, RefCell},
     fs,
@@ -234,7 +234,7 @@ pub fn start(hwnd: HWND, once: bool) -> Outcome<()> {
             png: bytes,
         }),
     )?;
-    dismiss(hwnd);
+    complete(hwnd);
     Ok(())
 }
 fn run(hwnd: HWND, job: Arc<Job>) -> Outcome<()> {

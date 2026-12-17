@@ -36,6 +36,29 @@ impl Area {
     pub fn has(self, p: Pt) -> bool {
         p.x >= self.x && p.y >= self.y && p.x < self.right() && p.y < self.bottom()
     }
+    pub fn union(self, other: Area) -> Area {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        rect(
+            x,
+            y,
+            self.right().max(other.right()) - x,
+            self.bottom().max(other.bottom()) - y,
+        )
+    }
+    // Parts of a previous frame outside the new selection.
+    pub fn outside(self, crop: Area) -> [Area; 4] {
+        let x = crop.x.clamp(self.x, self.right());
+        let y = crop.y.clamp(self.y, self.bottom());
+        let right = crop.right().clamp(self.x, self.right());
+        let bottom = crop.bottom().clamp(self.y, self.bottom());
+        [
+            rect(self.x, self.y, self.w, y - self.y),
+            rect(self.x, bottom, self.w, self.bottom() - bottom),
+            rect(self.x, y, x - self.x, bottom - y),
+            rect(right, y, self.right() - right, bottom - y),
+        ]
+    }
     pub fn expand(self, n: i32) -> Self {
         rect(self.x - n, self.y - n, self.w + 2 * n, self.h + 2 * n)
     }
@@ -102,6 +125,8 @@ pub enum Tool {
     Blur,
     Pixelate,
     Redact,
+    Ellipse,
+    Number,
 }
 #[derive(Debug)]
 pub struct Mark {
@@ -217,7 +242,12 @@ impl Editor {
                     color: self.color(),
                     width: self.width,
                     path: vec![p],
-                    text: String::new(),
+                    text: if self.tool == Tool::Number {
+                        let next = 1 + self.marks.iter().filter(|m| m.tool == Tool::Number).count();
+                        next.to_string()
+                    } else {
+                        String::new()
+                    },
                 });
                 if self.tool != Tool::Text {
                     self.drag = Some(Drag::Draw)
@@ -264,7 +294,9 @@ impl Editor {
             Some(Drag::Draw) => {
                 let m = self.draft.as_mut().unwrap();
                 let a = m.path[0];
-                if matches!(m.tool, Tool::Pen | Tool::Highlight) && !shift {
+                if m.tool == Tool::Number {
+                    m.path[0] = p;
+                } else if matches!(m.tool, Tool::Pen | Tool::Highlight) && !shift {
                     if m.path.last() != Some(&p) {
                         m.path.push(p)
                     }
@@ -273,10 +305,13 @@ impl Editor {
                         let (dx, dy) = (p.x - a.x, p.y - a.y);
                         if matches!(
                             m.tool,
-                            Tool::Box | Tool::Blur | Tool::Redact | Tool::Pixelate
+                            Tool::Box | Tool::Ellipse | Tool::Blur | Tool::Redact | Tool::Pixelate
                         ) {
                             let n = dx.abs().max(dy.abs());
-                            p = pt(a.x + n * dx.signum(), a.y + n * dy.signum())
+                            p = pt(
+                                a.x + if dx < 0 { -n } else { n },
+                                a.y + if dy < 0 { -n } else { n },
+                            )
                         } else if dx.abs() > dy.abs() * 2 {
                             p.y = a.y
                         } else if dy.abs() > dx.abs() * 2 {

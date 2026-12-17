@@ -118,6 +118,31 @@ fn render_and_export() {
             GetPixel(out.dc, 200, 312)
         );
     }
+    for (tool, a, b) in [
+        (Tool::Number, pt(530, 157), pt(530, 157)),
+        (Tool::Number, pt(530, 214), pt(530, 214)),
+        (Tool::Ellipse, pt(135, 126), pt(320, 188)),
+    ] {
+        e.tool = tool;
+        e.start(a, 5, false);
+        e.finish(b, false);
+    }
+    render(&e, "target/shapes.png", Some(Action::Shapes));
+    render(&e, "target/privacy.png", Some(Action::Privacy));
+    render(&e, "target/compact.png", None);
+    {
+        let g = Canvas::ui(&out).unwrap();
+        dimensions::Dimensions::new(crop).draw(&g, crop, e.bounds, e.bounds, 1.);
+    }
+    assert!(out.png(&wide("target/dimensions.png")));
+    let marked = src.export(&e).unwrap();
+    for p in [pt(530, 148), pt(530, 205), pt(135, 157)] {
+        assert_eq!(
+            color::sample(&marked, pt(p.x - crop.x, p.y - crop.y)),
+            color::sample(&out, p)
+        );
+        assert_ne!(color::sample(&src, p), color::sample(&out, p));
+    }
     let png = std::fs::read("target/example.png").unwrap();
     assert_eq!(img.png_bytes().unwrap(), png);
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
@@ -175,8 +200,33 @@ fn desktop_capture() {
     s.move_mouse(pt(80, 90));
     assert_eq!(s.sample(), Some(0xffff465c));
     s.leave_picker();
+    let crop = s.editor.crop.unwrap();
+    assert_eq!(
+        s.press(ui::badge(crop, s.editor.bounds, 1.).center()),
+        Some(Action::Dimensions)
+    );
+    s.apply(Action::Dimensions);
+    for key in [VK_2, VK_0, VK_0, VK_TAB, VK_1, VK_0, VK_0, VK_RETURN] {
+        assert!(s.key(key).is_none());
+    }
+    assert_eq!(s.editor.crop, Some(rect(12, 20, 200, 100)));
+    assert_eq!(s.key(VK_N), Some(Action::Pick(Tool::Number)));
+    assert_eq!(s.key(VK_E), Some(Action::Pick(Tool::Ellipse)));
+    LAST_REGION.set(Some((s.bounds, s.editor.crop.unwrap())));
+    let repeat = Session::capture(5).unwrap();
+    assert_eq!(repeat.editor.crop, s.editor.crop);
+    assert!(repeat.editor.marks.is_empty());
+    drop(repeat);
+    LAST_REGION.set(None);
     let mut keys = [0u8; 256];
     unsafe { assert_ne!(GetKeyboardState(keys.as_mut_ptr()), 0) }
+    let mut copy_save = [0u8; 256];
+    copy_save[VK_CONTROL as usize] = 128;
+    copy_save[VK_SHIFT as usize] = 128;
+    unsafe {
+        assert_ne!(SetKeyboardState(copy_save.as_ptr()), 0);
+    }
+    assert_eq!(s.key(VK_S), Some(Action::CopySave));
     for (mode, ctrl, action) in [
         (1, false, Some(Action::Copy)),
         (2, false, Some(Action::QuickSave)),
@@ -356,5 +406,135 @@ fn ui_uses_both_geist_faces() {
             assert_eq!(&name[..6], wide("Geist"));
             assert_eq!(metrics.tmWeight, if bold { 700 } else { 400 });
         }
+    }
+}
+
+#[test]
+#[ignore = "Offscreen overlay timing on the current Windows desktop. No pixels saved."]
+fn overlay_timing() {
+    let _gdip = GdiPlus::start();
+    let mut s = Session::capture(1).unwrap();
+    let frame = Surface::new(s.bounds.w, s.bounds.h).unwrap();
+    println!("Desktop {} x {}", s.bounds.w, s.bounds.h);
+    s.paint(frame.dc);
+    s.press(pt(64, 100));
+    for batch in 0..5 {
+        let start = std::time::Instant::now();
+        for i in 0..60 {
+            s.move_mouse(pt(560 + i, 400 + i));
+            s.paint(frame.dc);
+            unsafe {
+                GdiFlush();
+            }
+        }
+        println!(
+            "Drag batch {batch}: {:.2} ms/frame",
+            start.elapsed().as_secs_f64() * 1000. / 60.
+        );
+    }
+}
+
+#[test]
+fn numbers_follow_undo_and_reset_on_fresh_crop() {
+    let mut e = Editor::new(800, 600);
+    e.crop = Some(rect(30, 30, 400, 300));
+    e.tool = Tool::Number;
+    let mark = |e: &mut Editor| {
+        e.start(pt(60, 60), 4, false);
+        e.finish(pt(64, 65), false);
+    };
+    mark(&mut e);
+    mark(&mut e);
+    e.undo();
+    e.redo();
+    assert_eq!(e.marks[1].text, "2");
+    e.undo();
+    mark(&mut e);
+    assert_eq!(e.marks[1].text, "2");
+    assert_eq!(e.marks[1].path, [pt(64, 65)]);
+    e.start(pt(10, 10), 4, false);
+    assert!(e.finish(pt(400, 400), false));
+    e.tool = Tool::Number;
+    mark(&mut e);
+    assert_eq!(e.marks[0].text, "1");
+    e.tool = Tool::Ellipse;
+    e.start(pt(200, 200), 4, false);
+    e.finish(pt(120, 180), true);
+    assert_eq!(e.marks[1].path[1], pt(120, 120));
+}
+
+#[test]
+fn size_editor_preserves_requested_pixels_and_rejects_invalid_sizes() {
+    use dimensions::{Dimensions, Result::*};
+    let c = rect(600, 400, 120, 100);
+    let b = rect(0, 0, 800, 600);
+    let mut d = Dimensions::new(c);
+    for k in [VK_6, VK_4, VK_0, VK_X, VK_NUMPAD4, VK_8, VK_0] {
+        d.key(k, c, b);
+    }
+    assert!(matches!(d.key(VK_RETURN,c,b),Apply(r) if r==rect(160,120,640,480)));
+    for k in [VK_TAB, VK_8, VK_0, VK_1] {
+        d.key(k, c, b);
+    }
+    assert!(matches!(d.key(VK_RETURN, c, b), Editing));
+    d.key(VK_DELETE, c, b);
+    d.key(VK_0, c, b);
+    assert!(matches!(d.key(VK_RETURN, c, b), Editing));
+    assert!(matches!(d.key(VK_ESCAPE, c, b), Cancel));
+    assert!(matches!(d.click(pt(0, 0), c, b, b, 1.), Cancel));
+}
+
+#[test]
+fn dirty_strips_restore_each_exposed_pixel_once() {
+    let old = rect(3, 2, 11, 9);
+    for crop in [
+        rect(0, 0, 0, 0),
+        rect(0, 0, 50, 50),
+        rect(4, 4, 3, 3),
+        rect(10, 8, 10, 10),
+        rect(0, 5, 5, 20),
+        rect(20, 0, 5, 5),
+    ] {
+        let strips = old.outside(crop);
+        for x in 0..30 {
+            for y in 0..30 {
+                let p = pt(x, y);
+                assert_eq!(
+                    strips.iter().filter(|r| r.has(p)).count(),
+                    usize::from(old.has(p) && !crop.has(p))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn delayed_capture_can_be_replaced_and_canceled() {
+    unsafe {
+        let hwnd = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        assert!(!hwnd.is_null());
+        schedule(hwnd, 10);
+        let first = DELAY.get().unwrap();
+        schedule(hwnd, 3);
+        assert!(DELAY.get().unwrap() < first);
+        proc(hwnd, WM_TIMER, DELAY_TIMER, 0);
+        assert!(delay_pending());
+        cancel_delay(hwnd);
+        proc(hwnd, WM_TIMER, DELAY_TIMER, 0);
+        assert!(!delay_pending() && !active());
+        DestroyWindow(hwnd);
     }
 }
