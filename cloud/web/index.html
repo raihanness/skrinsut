@@ -79,7 +79,12 @@
             <h1>Screenshots</h1>
             <p id="stats"></p>
           </div>
-          <button class="primary" id="upload"><i data-i="upload"></i>Upload</button>
+          <div class="actions gallery-actions">
+            <button id="activity" aria-label="Storage and activity" title="Storage and activity">
+              <i data-i="chart"></i><span>Activity</span>
+            </button>
+            <button class="primary" id="upload"><i data-i="upload"></i>Upload</button>
+          </div>
         </div>
         <div class="controls">
           <label class="search">
@@ -94,12 +99,18 @@
           </label>
           <select aria-label="Filter screenshots" id="filter">
             <option value="all">All screenshots</option>
+            <option value="favorites">Favorites</option>
+            <option value="single">One-time links</option>
             <option value="locked">Password protected</option>
             <option value="expiring">Expiring</option>
+          </select>
+          <select id="collection" aria-label="Collection">
+            <option value="">All collections</option>
           </select>
           <select aria-label="Uploaded by" id="uploader">
             <option value="">All uploaders</option>
           </select>
+          <button id="select" aria-pressed="false">Select</button>
           <div class="view">
             <button class="icon" id="grid" aria-label="Grid view" title="Grid view" aria-pressed="true">
               <i data-i="grid"></i>
@@ -108,6 +119,14 @@
               <i data-i="list"></i>
             </button>
           </div>
+        </div>
+        <div id="batch" class="actions" hidden>
+          <strong id="selected" aria-live="polite"></strong>
+          <button id="all">Select loaded</button>
+          <button id="organize">Collection</button>
+          <button id="expire">Expiration</button>
+          <button id="zip"><i data-i="download"></i>ZIP</button>
+          <button id="removeBatch" class="danger">Delete</button>
         </div>
         <div id="items"></div>
         <div class="empty" id="empty" hidden>

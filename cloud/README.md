@@ -85,12 +85,26 @@ The counter tracks successful uploads. The storage limit counts the PNGs and thu
 
 Upgrading from v0.3 keeps your existing key as **My Desktop**. The gallery labels older images **Earlier uploads** and new browser uploads **Gallery**. Keep the database and both key files together when moving servers. Changing the owner key invalidates generated settings files. Avoid downgrading to v0.3 after disabling, rotating or revoking My Desktop because it accepts the original `upload.key`.
 
+## Organize your gallery
+
+- Click a star to pin a favorite at the top. Choose **Favorites** to see just those images.
+- Use **Edit** to type a collection name or choose an existing one. Each screenshot can belong to one collection. Clear the name to remove it. Empty collections disappear.
+- Click **Select** to organize, change expiration, download or permanently delete up to 100 screenshots at a time. ZIP downloads are limited to 64 MiB of PNGs.
+- Open **Activity** for PNG and thumbnail storage, available disk space, and 30 days of upload and view counts in UTC. During an upgrade, upload history is initialized from images still in the gallery. Daily views start with Cloud 0.7. Daily totals keep counting events even if an image is later deleted. No external analytics service is required.
+- **Markdown** copies an image embed for ordinary links. For protected and one-time images, it copies a link to the viewer.
+
+## One-time links
+
+Check **One-time link** when uploading through the gallery or in **Edit** before you share the URL. The visitor must click **Reveal screenshot**. Link previews, page loads and owner visits don't consume the link. You can also require a password. Direct PNG access is disabled for visitors.
+
+The server marks the link used when it releases the PNG. A dropped connection can still use it up. Recipients can save the image once it opens. The original stays in your gallery until it expires or you delete it. Unchecking the option makes the same URL reusable. Avoid downgrading to a server older than 0.7 while these images exist, since older versions do not enforce this setting.
+
 ## Sharing and storage
 
 - **Views** counts successful image loads on shared pages, starting when this version is installed. Refreshing the page can add a view. These counts exclude signed-in owner visits, thumbnails, direct PNG requests and failed unlocks. The total covers all current screenshots, including those hidden by a filter. Deleting or expiring an image removes its count. Only the owner sees the numbers. The counter stores no visitor IDs or IP addresses.
 - Anyone with an unprotected link can see that image. Use **Edit** to set a password before sharing. The password also protects the direct PNG.
 - Links last until you delete the image unless you set an expiration. **Settings → Cloud** sets the default for future uploads. Use the gallery to change individual links.
-- Uploads can be PNG, JPEG or WebP up to 20 MiB and 40 megapixels. The server stores a PNG and a thumbnail in SQLite. Point at a shared image to inspect colors and click to copy HEX.
+- Uploads can be PNG, JPEG or WebP up to 20 MiB and 40 megapixels. The server applies image orientation, strips embedded metadata such as EXIF and stores a PNG and thumbnail in SQLite. The gallery title can still include the original filename. Point at a shared image to inspect colors and click to copy HEX.
 - Keep the data directory private. Stop the service before backing up the entire directory, including `owner.key` and `upload.key`. Docker keeps this directory at `/data` in a named volume. On a local install it defaults to `cloud/data`.
 - The server runs as a single process. Owner sessions end after a day or a restart. Monitor disk usage. Avoid caching image responses or logging full share URLs on a proxy.
 

@@ -79,6 +79,9 @@ For sensitive captures, enable **Ask for a password before each upload**. The li
 
 ![A self-hosted gallery with search, filters and screenshot previews](docs/gallery.png)
 
+- Star favorites, group screenshots into collections, or use **Select** to download a ZIP, change expiration or delete several at once.
+- **Activity** shows storage and 30 days of uploads and views. **Markdown** copies an embed or a link for a protected screenshot.
+- For a one-time link, enable it in the gallery before sharing. The first visitor to click **Reveal screenshot** uses the link. The owner keeps the original. [Read how it works](cloud/README.md#one-time-links).
 - See how often each shared screenshot loads and the total across your gallery. Only the owner sees view counts.
 - Add [Cloudflare Turnstile](cloud/README.md#optional-cloudflare-turnstile) before owner sign-in or sign out all browsers from **Upload keys**.
 - Search by title, filter by uploader, or find links with passwords or expiry dates. You can also paste or drag images into the gallery.
@@ -92,6 +95,10 @@ Normally, Windows keeps your preferences in your user profile. Server addresses 
 **Taking Skrinsut with you?** Exit the tray app first. Put the EXE in a writable folder and create an empty `Skrinsut.portable` file beside it, or launch `Skrinsut.exe --portable`. This starts a separate profile in `SkrinsutData` beside the EXE. Add your servers there once. Startup at sign-in is disabled in this mode.
 
 Upload keys are stored in plain text. Keep `cloud.ini`, downloaded settings and your portable data folder private.
+
+## Versions
+
+Desktop and Cloud release separately. Look for `v` tags for the Windows app and `cloud-v` tags for the server. Desktop 0.8 works with Cloud 0.6.1. The new gallery tools require Cloud 0.7.
 
 ## Build
 

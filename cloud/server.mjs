@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import sharp from 'sharp'
+import { gallery } from './gallery.mjs'
 import { uploadKeys } from './keys.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
@@ -176,8 +177,8 @@ export function createCloud({ dir, origin, admin, upload, siteKey = '', secretKe
     shot_id TEXT PRIMARY KEY REFERENCES shots(id) ON DELETE CASCADE,
     views INTEGER NOT NULL DEFAULT 0
   )`)
-  const recordView = db.prepare(`INSERT INTO shot_views(shot_id,views) VALUES(?,1)
-    ON CONFLICT(shot_id) DO UPDATE SET views=views+1`)
+  const library = gallery(db, dir, fail, expiry)
+  let downloading = false
   const fields = 'id,title,created,expires,w,h,size,pass IS NOT NULL AS locked'
   const purge = () => db.prepare('DELETE FROM shots WHERE expires IS NOT NULL AND expires<=?').run(Date.now())
   purge()
@@ -225,7 +226,9 @@ export function createCloud({ dir, origin, admin, upload, siteKey = '', secretKe
       const cf = verify ? ' https://challenges.cloudflare.com' : ''
       res.setHeader(
         'Content-Security-Policy',
-        "default-src 'none'; script-src 'self'" + cf + "; connect-src 'self'; " +
+        "default-src 'none'; script-src 'self'" +
+          cf +
+          "; connect-src 'self'; " +
           (verify ? 'frame-src' + cf + '; ' : '') +
           "style-src 'self'; font-src 'self'; img-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
       )
@@ -257,7 +260,8 @@ export function createCloud({ dir, origin, admin, upload, siteKey = '', secretKe
       const bearer = keys.authenticate(req.headers.authorization)
       if (
         !read &&
-        ((req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) ||
+        ((req.headers['sec-fetch-site'] &&
+          !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) ||
           (req.headers.origin && req.headers.origin !== origin) ||
           (!bearer && req.headers['x-skrinsut'] !== '1'))
       )
@@ -333,8 +337,7 @@ export function createCloud({ dir, origin, admin, upload, siteKey = '', secretKe
         const formats = protectedUpload
           ? ['application/vnd.skrinsut.protected']
           : ['image/png', 'image/jpeg', 'image/webp']
-        if (!formats.includes(req.headers['content-type']))
-          fail(415, 'Choose a PNG, JPEG or WebP image.')
+        if (!formats.includes(req.headers['content-type'])) fail(415, 'Choose a PNG, JPEG or WebP image.')
         const expires = expiry(q.get('expiry') || 'never')
         if (inFlight >= 3) fail(503, 'The server is busy. Retry shortly.')
         inFlight++
@@ -362,6 +365,8 @@ export function createCloud({ dir, origin, admin, upload, siteKey = '', secretKe
             const image = sharp(bytes, { limitInputPixels: 40000000, failOn: 'warning' })
             const meta = await image.metadata()
             if (!['png', 'jpeg', 'webp'].includes(meta.format) || (meta.pages || 1) > 1) throw Error()
+            // Apply EXIF orientation before re-encoding. Both outputs intentionally
+            // use Sharp's metadata-free defaults, verified with tagged inputs.
             const result = await image.autoOrient().png().toBuffer({ resolveWithObject: true })
             png = result.data
             info = result.info
@@ -378,56 +383,113 @@ export function createCloud({ dir, origin, admin, upload, siteKey = '', secretKe
           const name = title(
             q.get('title') || 'Screenshot ' + new Date(created).toISOString().slice(0, 16).replace('T', ' '),
           )
-          keys.store(req.headers.authorization, bearer || 'web', id, png.length + thumb.length, () =>
-            db
-              .prepare('INSERT INTO shots VALUES(?,?,?,?,?,?,?,?,?,?)')
-              .run(id, name, created, expires, pass, info.width, info.height, png.length, png, thumb),
-          )
+          keys.store(req.headers.authorization, bearer || 'web', id, png.length + thumb.length, () => {
+            library.upload()
+            db.prepare('INSERT INTO shots VALUES(?,?,?,?,?,?,?,?,?,?)').run(
+              id,
+              name,
+              created,
+              expires,
+              pass,
+              info.width,
+              info.height,
+              png.length,
+              png,
+              thumb,
+            )
+            if (q.get('singleUse') === '1') library.update(id, { singleUse: true })
+          })
           if (req.headers.accept === 'text/plain') return send(201, id, 'text/plain')
-          return send(201, { id, url: origin + '/s/' + id, direct: origin + '/i/' + id + '.png', expires })
+          return send(201, {
+            id,
+            url: origin + '/s/' + id,
+            direct: q.get('singleUse') === '1' ? null : origin + '/i/' + id + '.png',
+            expires,
+          })
         } finally {
           inFlight--
         }
+      }
+      if (path === '/api/stats' && read) {
+        if (!owner) fail(401, 'Sign in first.')
+        purge()
+        return ok(library.stats())
+      }
+      if (path === '/api/bulk' && method === 'POST') {
+        if (!owner) fail(401, 'Sign in first.')
+        const data = await json(req)
+        if (!(sessions.get(sid) > Date.now())) fail(401, 'Sign in first.')
+        if (data.action === 'download' && downloading) fail(429, 'Wait for the current archive to finish.')
+        purge()
+        const archive = library.bulk(data)
+        if (!archive) return ok({ ok: true })
+        downloading = true
+        res.once('close', () => {
+          downloading = false
+        })
+        res.writeHead(200, {
+          'Content-Type': 'application/zip',
+          'Content-Disposition': 'attachment; filename="Skrinsut.zip"',
+        })
+        for (const part of archive) res.write(part)
+        return res.end()
       }
       if (path === '/api/images' && read) {
         if (!owner) fail(401, 'Sign in to see your screenshots.')
         purge()
         const offset = Math.max(0, parseInt(q.get('offset')) || 0)
-        const filter = { locked: ' AND pass IS NOT NULL', expiring: ' AND expires IS NOT NULL' }[
-          q.get('filter')
-        ]
+        const filter = {
+          favorites: ' AND favorite=1',
+          single: ' AND single_use=1',
+          locked: ' AND pass IS NOT NULL',
+          expiring: ' AND expires IS NOT NULL',
+        }[q.get('filter')]
+        const collection = q.get('collection')
         const uploader = q.get('uploader')
         const where =
-          ' FROM shots LEFT JOIN shot_uploads ON shot=id LEFT JOIN shot_views ON shot_id=id' +
+          ' FROM shots LEFT JOIN shot_uploads ON shot_uploads.shot=id LEFT JOIN shot_views ON shot_id=id LEFT JOIN organization ON organization.shot=id' +
           ' WHERE instr(lower(title),lower(?))>0' +
           (typeof filter === 'string' ? filter : '') +
+          (collection ? ' AND collection=?' : '') +
           (uploader ? " AND coalesce(uploader,'legacy')=?" : '')
         const search = (q.get('q') || '').slice(0, 100)
-        const args = uploader ? [search, uploader] : [search]
-        const stats = db.prepare(
-          'SELECT count(*) total,coalesce(sum(size),0) bytes,coalesce(sum(views),0) views ' +
-            'FROM shots LEFT JOIN shot_views ON shot_id=id',
-        ).get()
+        const args = [search, ...[collection, uploader].filter(Boolean)]
+        const stats = db
+          .prepare(
+            'SELECT count(*) total,coalesce(sum(size),0) bytes,coalesce(sum(views),0) views ' +
+              'FROM shots LEFT JOIN shot_views ON shot_id=id',
+          )
+          .get()
         const { count } = db.prepare('SELECT count(*) count' + where).get(...args)
         const images = db
           .prepare(
             'SELECT ' +
               fields +
-              ",coalesce(uploader,'legacy') AS uploader,coalesce(views,0) AS views" +
+              ",coalesce(uploader,'legacy') AS uploader,coalesce(views,0) AS views, coalesce(favorite,0) favorite, coalesce(collection,'') collection, coalesce(single_use,0) singleUse,consumed" +
               where +
-              ' ORDER BY created DESC,id LIMIT 30 OFFSET ?',
+              ' ORDER BY coalesce(favorite,0) DESC,created DESC,id LIMIT 30 OFFSET ?',
           )
           .all(...args, offset)
-        return ok({ ...stats, count, images, uploaders: keys.uploaders() })
+        const collections = db
+          .prepare(
+            "SELECT DISTINCT collection FROM organization WHERE collection<>'' ORDER BY collection COLLATE NOCASE",
+          )
+          .all()
+          .map((r) => r.collection)
+        return ok({ ...stats, count, images, collections, uploaders: keys.uploaders() })
       }
       const match = path.match(
-        /^\/(s|i|thumb|api\/images|api\/view|api\/unlock)\/([A-Za-z0-9_-]{24})(\.png)?$/,
+        /^\/(s|i|thumb|api\/images|api\/view|api\/reveal|api\/unlock)\/([A-Za-z0-9_-]{24})(\.png)?$/,
       )
       if (!match || (match[1] === 'i') !== !!match[3]) fail(404, 'Not found.')
       const [, route, id] = match
       if ((route === 'api/images' || route === 'thumb') && !owner) fail(401, 'Sign in first.')
       // Read the request first so access, expiration and the counter update
       // are checked together without yielding to a concurrent edit or delete.
+      const patch = method === 'PATCH' && route === 'api/images' ? await json(req) : null
+      const password =
+        patch?.password === undefined || patch.password === null ? null : await makePassword(patch.password)
+      if (patch && !(sessions.get(sid) > Date.now())) fail(401, 'Sign in first.')
       const event = method === 'POST' && route === 'api/view' ? await json(req) : null
       const row = db
         .prepare('SELECT ' + fields + ',pass FROM shots WHERE id=? AND (expires IS NULL OR expires>?)')
@@ -435,7 +497,13 @@ export function createCloud({ dir, origin, admin, upload, siteKey = '', secretKe
       if (!row && route === 's' && read) return page('', 404)
       if (!row) fail(404, 'This link has expired or been deleted.')
       const { pass, ...item } = row
-      if (pass || route === 'thumb') res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+      const once = db.prepare('SELECT consumed FROM organization WHERE shot=? AND single_use=1').get(id)
+      if (once && !owner && (once.consumed || route === 'i')) {
+        if (route === 's' && read) return page('', 404)
+        fail(404, 'This link is unavailable.')
+      }
+      if (once) item.singleUse = true
+      if (pass || once || route === 'thumb') res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
       const grant = cookiePrefix + 'skr_' + id
       const [until, proof] = (cookies[grant] || '').split('.')
       const unlocked =
@@ -445,7 +513,7 @@ export function createCloud({ dir, origin, admin, upload, siteKey = '', secretKe
           '<meta property="og:title" content="Shared screenshot - Skrinsut"><meta property="og:type" content="website">'
         return page(
           meta +
-            (pass
+            (pass || once
               ? ''
               : '<meta property="og:image" content="' +
                 origin +
@@ -469,12 +537,29 @@ export function createCloud({ dir, origin, admin, upload, siteKey = '', secretKe
         return ok({ ok: true })
       }
       if (!unlocked) fail(403, 'Password required.')
+      if (once && !owner) {
+        if (route === 'api/reveal' && method === 'POST' && req.headers['x-skrinsut'] === '1') {
+          return send(200, library.reveal(id), 'image/png')
+        }
+        if (route === 'api/view' && read)
+          return ok({
+            id,
+            singleUse: true,
+            reveal: true,
+            w: item.w,
+            h: item.h,
+            size: item.size,
+            locked: item.locked,
+            title: 'One-time screenshot',
+          })
+        fail(405, 'Open this screenshot on its share page.')
+      }
       if (route === 'api/view' && read) {
         if (method === 'GET' && !owner) item.viewToken = views.issue(id)
         return ok(item)
       }
       if (event) {
-        if (!owner && views.consume(event.token, id)) recordView.run(id)
+        if (!owner && views.consume(event.token, id)) library.transaction(() => library.view(id))
         return ok({ ok: true })
       }
       if (read && (route === 'i' || route === 'thumb')) {
@@ -490,18 +575,18 @@ export function createCloud({ dir, origin, admin, upload, siteKey = '', secretKe
         db.prepare('DELETE FROM shots WHERE id=?').run(id)
         return ok({ ok: true })
       }
-      if (route === 'api/images' && method === 'PATCH') {
-        const data = await json(req)
-        const expires = data.expiry === undefined ? row.expires : expiry(data.expiry)
-        let next = pass
-        if (data.password === null) next = null
-        else if (data.password !== undefined) next = await makePassword(data.password)
-        db.prepare('UPDATE shots SET title=?,expires=?,pass=? WHERE id=?').run(
-          title(data.title ?? row.title),
-          expires,
-          next,
-          id,
-        )
+      if (patch) {
+        library.transaction(() => {
+          library.update(id, patch)
+          if (patch.title !== undefined || patch.expiry !== undefined || patch.password !== undefined) {
+            db.prepare('UPDATE shots SET title=?,expires=?,pass=? WHERE id=?').run(
+              title(patch.title ?? row.title),
+              patch.expiry === undefined ? row.expires : expiry(patch.expiry),
+              patch.password === undefined ? pass : password,
+              id,
+            )
+          }
+        })
         return ok({ ok: true })
       }
       fail(405, 'Method not allowed.')

@@ -59,7 +59,14 @@ test('Self-hosted screenshot lifecycle', async (t) => {
     .toBuffer()
   const post = (buffer, headers = auth, expiry = 'day') =>
     request('/api/images?expiry=' + expiry, 'POST', { 'Content-Type': 'image/png', ...headers }, buffer)
-  for (const path of ['/owner.key', '/upload.key', '/data/owner.key', '/data/upload.key', '/.env', '/gallery.sqlite'])
+  for (const path of [
+    '/owner.key',
+    '/upload.key',
+    '/data/owner.key',
+    '/data/upload.key',
+    '/.env',
+    '/gallery.sqlite',
+  ])
     assert.equal((await request(path)).status, 404)
   assert.equal((await request('/api/images')).status, 401)
   assert.equal((await request('/api/images', 'GET', auth)).status, 401)
@@ -80,12 +87,24 @@ test('Self-hosted screenshot lifecycle', async (t) => {
   assert.equal(await config.text(), cloud.config)
   const visibleKeys = await (await request('/api/keys', 'GET', access())).text()
   assert.ok(!visibleKeys.includes(upload) && !visibleKeys.includes(admin))
-  assert.equal((await request('/api/connect', 'POST', { ...access(), 'X-Skrinsut': '1', 'Sec-Fetch-Site': 'cross-site' })).status, 403)
+  assert.equal(
+    (
+      await request('/api/connect', 'POST', {
+        ...access(),
+        'X-Skrinsut': '1',
+        'Sec-Fetch-Site': 'cross-site',
+      })
+    ).status,
+    403,
+  )
   assert.equal((await request('/api/connect', 'POST', auth)).status, 401)
   const protectedPost = (password, headers = auth) =>
-    request('/api/images/protected', 'POST',
+    request(
+      '/api/images/protected',
+      'POST',
       { ...headers, 'Content-Type': 'application/vnd.skrinsut.protected' },
-      Buffer.concat([Buffer.from(password + '\n'), png]))
+      Buffer.concat([Buffer.from(password + '\n'), png]),
+    )
   assert.equal((await protectedPost('test-password', { 'X-Skrinsut': '1' })).status, 401)
   assert.equal((await protectedPost('short')).status, 400)
   const locked = await success(await protectedPost('test-password'))
@@ -436,8 +455,12 @@ test('Turnstile gates owner sign-in only and never serves the secret', async (t)
     assert.ok(options.body.get('secret') === secretKey)
     assert.ok(!options.body.toString().includes(admin))
   }
-  const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#abcd00' } }).png().toBuffer()
-  const shot = await success(await request('/api/images', 'POST', { ...auth, 'Content-Type': 'image/png' }, png))
+  const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#abcd00' } })
+    .png()
+    .toBuffer()
+  const shot = await success(
+    await request('/api/images', 'POST', { ...auth, 'Content-Type': 'image/png' }, png),
+  )
   const page = await request('/s/' + shot.id)
   assert.doesNotMatch(page.headers.get('content-security-policy'), /cloudflare/)
   assert.doesNotMatch(await page.text(), /challenge.js|owner-check/)
@@ -465,4 +488,96 @@ test('HTTPS gallery uses host-only secure owner sessions and has no local login 
   const second = await json('/api/login', { key: admin }, cookie(first))
   assert.equal((await request('/api/keys', 'GET', { cookie: cookie(first) })).status, 401)
   assert.equal((await request('/api/keys', 'GET', { cookie: cookie(second) })).status, 200)
+})
+
+test('Private organization, bulk changes, metadata removal and atomic one-time access', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'skrinsut-gallery-'))
+  const { server } = createCloud({ dir, origin, admin, upload })
+  server.listen(port, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(async () => {
+    server.close()
+    await once(server, 'close')
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const session = cookie(await json('/api/login', { key: admin }))
+  const owner = { cookie: session }
+  const read = async (path = 'images') => success(await request('/api/' + path, 'GET', owner))
+  const png = await sharp({ create: { width: 42, height: 24, channels: 3, background: '#abcdef' } })
+    .withExif({ IFD0: { Artist: 'private author' } })
+    .withMetadata()
+    .jpeg()
+    .toBuffer()
+  assert.ok((await sharp(png).metadata()).exif)
+  const put = async (params = '') =>
+    success(await request('/api/images' + params, 'POST', { ...auth, 'Content-Type': 'image/jpeg' }, png))
+  const a = await put('?singleUse=1'),
+    b = await put()
+  const ids = [a.id, b.id]
+  const patch = (id, data) => json('/api/images/' + id, data, session, 'PATCH')
+  const bulk = (action, value, items = ids) => json('/api/bulk', { ids: items, action, value }, session)
+  assert.equal(a.direct, null)
+  for (const path of ['/i/' + b.id + '.png', '/thumb/' + b.id]) {
+    const data = Buffer.from(await (await request(path, 'GET', owner)).arrayBuffer())
+    const meta = await sharp(data).metadata()
+    for (const field of ['exif', 'icc', 'iptc', 'xmp']) assert.equal(meta[field], undefined)
+  }
+  assert.equal((await request('/api/stats', 'GET', auth)).status, 401)
+  assert.equal(
+    (await request('/api/bulk', 'POST', auth, JSON.stringify({ action: 'delete', ids }))).status,
+    401,
+  )
+  assert.equal((await bulk('delete', null, [a.id, a.id])).status, 400)
+  assert.equal((await bulk('delete', null, [a.id, 'z'.repeat(24)])).status, 409)
+  assert.equal((await bulk('collection', 'x'.repeat(61))).status, 400)
+  await success(await bulk('collection', 'Design'))
+  await success(await bulk('expiry', 'hour'))
+  await success(await patch(a.id, { favorite: true }))
+  const filtered = await read('images?filter=favorites&collection=Design')
+  assert.equal(filtered.count, 1)
+  assert.equal(filtered.images[0].id, a.id)
+  assert.equal((await read('images?filter=expiring')).count, 2)
+  assert.deepEqual(filtered.collections, ['Design'])
+  const archive = Buffer.from(await (await bulk('download')).arrayBuffer())
+  assert.equal(archive.readUInt32LE(0), 0x04034b50)
+  assert.equal(archive.readUInt16LE(archive.length - 12), 2)
+  for (const id of ids) assert.ok(archive.includes('Skrinsut-' + id + '.png'))
+  const page = '/s/' + a.id,
+    view = '/api/view/' + a.id,
+    direct = '/i/' + a.id + '.png',
+    reveal = '/api/reveal/' + a.id
+  assert.ok(!(await (await request(page)).text()).includes('og:image'))
+  assert.equal((await request(direct)).status, 404)
+  assert.equal((await request(direct, 'GET', owner)).status, 200)
+  assert.equal((await request(reveal)).status, 405)
+  assert.equal((await request(reveal, 'POST')).status, 403)
+  assert.equal((await json(reveal, {}, session)).status, 405)
+  const prompt = await success(await request(view))
+  assert.ok(prompt.reveal)
+  for (const field of ['favorite', 'collection', 'viewToken', 'views']) assert.ok(!(field in prompt))
+  await success(await patch(a.id, { password: 'test password' }))
+  assert.equal((await json(reveal, {})).status, 403)
+  const grant = cookie(await json('/api/unlock/' + a.id, { password: 'test password' }))
+  const race = await Promise.all([json(reveal, {}, grant), json(reveal, {}, grant)])
+  assert.deepEqual(race.map((r) => r.status).sort(), [200, 404])
+  assert.equal(race.find((r) => r.ok).headers.get('content-type'), 'image/png')
+  await success(await patch(a.id, { singleUse: true, title: 'Changed' }))
+  assert.equal((await request(page)).status, 404)
+  assert.equal((await request(view, 'GET', { cookie: grant })).status, 404)
+  assert.equal((await request(direct, 'GET', { cookie: grant })).status, 404)
+  assert.equal((await read('images?filter=single')).images[0].views, 1)
+  const stats = await read('stats')
+  assert.equal(stats.total, 2)
+  assert.ok(stats.free >= 0 && stats.thumbnails > 0 && stats.png > 0)
+  assert.equal(
+    stats.days.reduce((sum, d) => sum + d.uploads, 0),
+    2,
+  )
+  assert.equal(
+    stats.days.reduce((sum, d) => sum + d.views, 0),
+    1,
+  )
+  await success(await bulk('delete'))
+  assert.equal((await read()).total, 0)
+  assert.deepEqual((await read()).collections, [])
 })
