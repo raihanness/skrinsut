@@ -1,0 +1,44 @@
+# Standalone stack for an existing reverse proxy on the web-tunnel network.
+# Set PUBLIC_URL in .env to the public HTTPS origin.
+name: skrinsut
+services:
+  skrinsut:
+    build: .
+    container_name: skrinsut
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PUBLIC_URL: ${PUBLIC_URL:?Set PUBLIC_URL to your public HTTPS origin}
+      VIPS_CONCURRENCY: "1"
+    mem_limit: ${SKRINSUT_MEMORY_LIMIT:-512m}
+    volumes:
+      - gallery:/data
+    networks:
+      - web-tunnel
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          require('node:http').get({
+          hostname:'127.0.0.1', port:process.env.PORT, path:'/health',
+          headers:{Host:new URL(process.env.PUBLIC_URL).host}
+          }, r => process.exit(r.statusCode === 200 ? 0 : 1))
+          .on('error', () => process.exit(1))
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+networks:
+  web-tunnel:
+    name: ${TUNNEL_NETWORK:-web-tunnel}
+    external: true
+volumes:
+  gallery:

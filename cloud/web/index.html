@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Skrinsut Cloud</title>
+    <!--meta-->
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap nav">
+        <a class="brand" href="/"
+          ><img width="32" height="32" src="/mark.svg" alt="" />Skrinsut <span>Cloud</span></a
+        >
+        <nav id="tools" hidden>
+          <button id="connect" class="bare" title="Connect desktop">
+            <i data-i="desktop"></i>Connect desktop</button
+          ><span class="divider"></span
+          ><button class="icon bare" aria-label="Sign out" title="Sign out" id="logout">
+            <i data-i="exit"></i>
+          </button>
+        </nav>
+      </div>
+    </header>
+    <main class="wrap">
+      <section id="signin" hidden>
+        <form class="box login" id="access">
+          <img src="/mark.svg" width="44" alt="" />
+          <h1 id="loginTitle">Your private gallery</h1>
+          <p id="loginHelp">Enter your server’s owner key to manage screenshots.</p>
+          <label for="key" id="keyLabel">Owner key</label
+          ><input id="key" type="password" autocomplete="current-password" required />
+          <button class="primary">Continue <i data-i="arrow"></i></button>
+          <small id="hint">On your own PC, open Start Cloud or find the key in cloud/data/owner.key.</small>
+        </form>
+      </section>
+      <section id="library" hidden>
+        <div class="heading">
+          <div>
+            <h1>Screenshots</h1>
+            <p id="stats"></p>
+          </div>
+          <button class="primary" id="upload"><i data-i="upload"></i>Upload</button>
+        </div>
+        <div class="controls">
+          <label class="search"
+            ><i data-i="search"></i
+            ><input
+              type="search"
+              id="query"
+              placeholder="Search screenshots"
+              aria-label="Search screenshots"
+              maxlength="100"
+          /></label>
+          <select aria-label="Filter screenshots" id="filter">
+            <option value="all">All screenshots</option>
+            <option value="locked">Password protected</option>
+            <option value="expiring">Expiring</option>
+          </select>
+          <div class="view">
+            <button class="icon" id="grid" aria-label="Grid view" title="Grid view" aria-pressed="true">
+              <i data-i="grid"></i></button
+            ><button class="icon" id="list" title="List view" aria-label="List view" aria-pressed="false">
+              <i data-i="list"></i>
+            </button>
+          </div>
+        </div>
+        <div id="items"></div>
+        <div class="empty" id="empty" hidden>
+          <svg class="art" viewBox="0 0 224 140" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="sky" x2="0" y2="1">
+                <stop stop-color="#395763" />
+                <stop offset="1" stop-color="#162637" />
+              </linearGradient>
+              <linearGradient id="hill" x2=".8" y2=".6">
+                <stop stop-color="#59e2b7" />
+                <stop offset="1" stop-color="#1c6a65" />
+              </linearGradient>
+            </defs>
+            <g stroke="#364558" stroke-width="1.5">
+              <rect
+                x="65"
+                y="23"
+                width="114"
+                height="83"
+                rx="10"
+                fill="#171f2b"
+                transform="rotate(13 122 64)"
+              />
+              <rect
+                x="43"
+                y="22"
+                width="114"
+                height="83"
+                rx="10"
+                fill="#242e40"
+                transform="rotate(-14 100 63)"
+              />
+              <rect x="54" y="25" width="116" height="90" rx="10" fill="#19212d" stroke="#607084" />
+            </g>
+            <rect x="61" y="32" width="102" height="76" rx="5" fill="url(#sky)" />
+            <circle cx="132" cy="53" r="9" fill="#ffe0a2" />
+            <path d="M61 83 89 54 135 105H62Z" fill="#408984" />
+            <path
+              d="M61 92 85 71 113 87 142 64 163 85V103Q163 108 158 108H66Q61 108 61 103Z"
+              fill="url(#hill)"
+            />
+            <path
+              d="M61 95 88 87 115 95 152 85 163 88V103Q163 108 158 108H66Q61 108 61 103Z"
+              fill="#103f42"
+            />
+            <g stroke="#82f8d6" stroke-width="2.5" stroke-linecap="round">
+              <path d="M185 22v14m-7-7h14M26 85v8m-4-4h8" />
+            </g>
+            <circle cx="162" cy="102" r="20" fill="#64efc5" stroke="#141a24" stroke-width="4" />
+            <path d="M154 102h16m-8-8v16" stroke="#15282a" stroke-width="2.8" stroke-linecap="round" />
+          </svg>
+          <h2 id="emptyTitle">Drop your first screenshot here</h2>
+          <p id="emptyHelp">
+            Drag in an image, paste with <kbd>Ctrl</kbd> + <kbd>V</kbd>, or upload from Skrinsut with
+            <kbd>Ctrl</kbd> + <kbd>D</kbd>.
+          </p>
+          <button id="browse"><i data-i="folder"></i>Choose images</button>
+        </div>
+        <button hidden id="more">Load more</button>
+      </section>
+      <section id="shared" hidden></section>
+      <section class="box login" id="missing" hidden>
+        <h1>Link unavailable</h1>
+        <p>This screenshot has expired or was deleted.</p>
+      </section>
+    </main>
+    <footer class="wrap" id="foot" hidden>
+      <span><i data-i="lock"></i>Private gallery</span><span id="location"></span>
+    </footer>
+    <dialog id="modal">
+      <button class="icon close" aria-label="Close" id="close"><i data-i="close"></i></button>
+      <div id="body"></div>
+    </dialog>
+    <input type="file" accept="image/png,image/jpeg,image/webp" multiple hidden id="files" />
+    <div id="drop" hidden>Drop images to upload</div>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

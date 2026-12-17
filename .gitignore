@@ -1,0 +1,37 @@
+# Build outputs and local tools
+/.toolchain/
+/target/
+/dist/
+/release/
+node_modules/
+
+# Local configuration, credentials and uploaded images
+.env
+.env.*
+!.env.example
+*.skrinsut
+cloud.ini
+cloud.new
+*.env
+*.secret
+*.key
+*.pem
+*.pfx
+*.p12
+*.sqlite*
+*.db
+*.db-*
+/cloud/data/
+/data/
+/uploads/
+/private/
+*.log
+*.zip
+*.tar.gz
+*.exe
+
+# Editor and OS files
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

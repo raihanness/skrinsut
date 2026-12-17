@@ -1,0 +1,20 @@
+services:
+  cloud:
+    environment:
+      PUBLIC_URL: https://${DOMAIN:?Set DOMAIN in .env}
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [cloud]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy_config:/config
+volumes:
+  certificates:
+  caddy_config:

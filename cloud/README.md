@@ -1,0 +1,68 @@
+# Skrinsut Cloud
+
+Run a private screenshot gallery on your own server. Connect the Windows app and press **Ctrl+D** to upload a selection and copy its share link.
+
+![Skrinsut Cloud showing four sample screenshots](../docs/gallery.png)
+
+## Try it on Windows
+
+Install Node.js 24 or newer. From a source checkout, double-click **Start Cloud.cmd** and leave the terminal open. On first run the launcher installs dependencies, creates the desktop settings if missing and opens a one-time sign-in link.
+
+The local gallery is at [127.0.0.1:47831](http://127.0.0.1:47831). Local links only work on that PC. To sign in again, use the contents of `cloud/data/owner.key`. Press **Ctrl+C** in the terminal to stop the server.
+
+## Self-hosting
+
+Use the `cloud` directory from the source or extract the server archive from [Releases](https://github.com/raihanness/skrinsut/releases). Choose one of the setups below. Use your own hostname in place of `shots.example.com`.
+
+### Docker with Caddy
+
+Point your domain at the server and make ports 80 and 443 available to Caddy. Create a file named `.env` with `DOMAIN=shots.example.com`. From the directory containing `compose.yaml`, run
+
+```sh
+docker compose -f compose.yaml -f compose.https.yaml up -d --build
+docker compose exec cloud cat /data/owner.key
+```
+
+### Existing reverse proxy
+
+Set `PUBLIC_URL=https://shots.example.com` in `.env`. Run `docker compose up -d --build` and proxy the site root to `http://127.0.0.1:47831`. Keep the original Host and Authorization headers. Allow request bodies up to 20 MiB. Read the owner key with `docker compose exec cloud cat /data/owner.key`.
+
+### Cloudflare Tunnel
+
+If your connector runs in Docker, set `PUBLIC_URL` and `TUNNEL_NETWORK` in `.env`. Use the name of the external Docker network your connector already joins.
+
+```dotenv
+PUBLIC_URL=https://shots.example.com
+TUNNEL_NETWORK=web-tunnel
+```
+
+Run `sh deploy-tunnel.sh`. Add a [published application route](https://developers.cloudflare.com/tunnel/get-started/) for your hostname, pointing to `http://skrinsut:47831`. Leave the path blank. The tunnel stack publishes no host ports. Use `docker exec skrinsut cat /data/owner.key` to read the key.
+
+### Without Docker
+
+Run `npm ci --omit=dev` with Node.js 24 or later. Set `PUBLIC_URL` in the process environment and run `npm start` behind an HTTPS proxy. The server listens on `127.0.0.1:47831` by default. Set `HOST`, `PORT` or `DATA_DIR` to override those defaults. The owner key is in the data directory.
+
+## Connect the Windows app
+
+1. Open your public URL and sign in with your owner key. Keep it private.
+2. Choose **Connect desktop → Download settings**.
+3. Right-click the Skrinsut tray icon and choose **Skrinsut Cloud → Import server settings**.
+4. Select `Cloud.skrinsut` and check the server address before confirming. Delete the downloaded copy after import.
+
+The desktop stores an upload-only key in `%LOCALAPPDATA%\Skrinsut\cloud.ini`. Treat both files as credentials. The client accepts HTTPS and local loopback HTTP. If an upload times out, check the gallery before retrying.
+
+## Sharing and storage
+
+- Anyone with an unprotected link can see that image. Use **Edit** to set a password before sharing. The password also protects the direct PNG.
+- Links last until you delete the image unless you set an expiration. The tray menu sets the default for future uploads. Use the gallery to change individual links.
+- Uploads can be PNG, JPEG or WebP up to 20 MiB and 40 megapixels. The server stores a PNG and a thumbnail in SQLite. Point at a shared image to inspect colors and click to copy HEX.
+- Keep the data directory private. Stop the service before backing up the entire directory, including `owner.key` and `upload.key`. Docker keeps this directory at `/data` in a named volume. On a local install it defaults to `cloud/data`.
+- The server runs as a single process. Owner sessions end after a day or a restart. Monitor disk usage. Avoid caching image responses or logging full share URLs on a proxy.
+
+## Troubleshooting
+
+Check `https://shots.example.com/health`. A working service returns `{"ok":true}`. If the server reports an address mismatch, check the public Host header against `PUBLIC_URL`. Use an origin without a trailing slash or path.
+
+## Tests
+
+Run `npm ci` and `npm test` in this directory. Set `TEST_DESKTOP=1` on a Windows development machine with Cargo on PATH to include the desktop suite. The integration test uploads a synthetic image to a temporary server on loopback port 48751.

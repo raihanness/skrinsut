@@ -1,0 +1,6 @@
+{$DOMAIN} {
+    request_body {
+        max_size 20MiB
+    }
+    reverse_proxy cloud:47831
+}

@@ -1,0 +1,554 @@
+use crate::{
+    color::{self, Loupe},
+    editor::*,
+    graphics::{Canvas, Surface},
+    ui::{self, Action, Toolbar},
+    wide,
+};
+use std::mem::size_of;
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::SystemInformation::GetLocalTime,
+    UI::{Controls::Dialogs::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+pub fn down(k: u16) -> bool {
+    unsafe { GetKeyState(k.into()) < 0 }
+}
+pub fn pointer() -> Pt {
+    unsafe {
+        let mut pos = POINT::default();
+        GetCursorPos(&mut pos);
+        pt(pos.x, pos.y)
+    }
+}
+
+pub struct Session {
+    pub bounds: Area,
+    pub editor: Editor,
+    original: Surface,
+    dimmed: Surface,
+    frame: Surface,
+    monitor: Area,
+    scale: f32,
+    menu: Option<Action>,
+    hover: Option<Action>,
+    surrogate: Option<u16>,
+    hide_controls: bool,
+    pub standalone: bool,
+    pub picking: bool,
+    magnify: bool,
+    focus: Pt,
+    sampled: Option<Surface>,
+    swatches: Vec<u32>,
+}
+impl Session {
+    pub fn capture(mode: usize) -> Option<Self> {
+        unsafe {
+            let b = rect(
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            );
+            let mut editor = Editor::new(b.w, b.h);
+            if mode == 2 {
+                editor.all()
+            }
+            if mode == 3 {
+                let mut r = RECT::default();
+                if GetWindowRect(GetForegroundWindow(), &mut r) != 0 {
+                    let c = rect((r.left - b.x).max(0), (r.top - b.y).max(0), 0, 0);
+                    let w = (r.right - b.x).min(b.w) - c.x;
+                    let h = (r.bottom - b.y).min(b.h) - c.y;
+                    if w > 0 && h > 0 {
+                        editor.crop = Some(rect(c.x, c.y, w, h))
+                    }
+                }
+            }
+            let original = Surface::desktop(b)?;
+            let dimmed = Surface::new(b.w, b.h)?;
+            let frame = Surface::new(b.w, b.h)?;
+            if !dimmed.copy(&original, editor.bounds, pt(0, 0)) {
+                return None;
+            }
+            Canvas::new(&dimmed)?.fill(editor.bounds, 0x8309101d);
+            let mut this = Self {
+                bounds: b,
+                editor,
+                original,
+                dimmed,
+                frame,
+                monitor: rect(0, 0, b.w, b.h),
+                scale: 1.,
+                menu: None,
+                hover: None,
+                surrogate: None,
+                hide_controls: false,
+                standalone: mode == 4,
+                picking: mode == 4,
+                magnify: false,
+                focus: pt(0, 0),
+                sampled: None,
+                swatches: Vec::new(),
+            };
+            this.focus = this.local(pointer());
+            this.update_monitor();
+            Some(this)
+        }
+    }
+    fn update_monitor(&mut self) {
+        unsafe {
+            let b = self.bounds;
+            let mon = if self.picking || self.magnify && self.editor.adjusting() {
+                MonitorFromPoint(
+                    POINT {
+                        x: b.x + self.focus.x,
+                        y: b.y + self.focus.y,
+                    },
+                    MONITOR_DEFAULTTONEAREST,
+                )
+            } else if let Some(c) = self.editor.crop {
+                MonitorFromRect(
+                    &RECT {
+                        left: b.x + c.x,
+                        top: b.y + c.y,
+                        right: b.x + c.right(),
+                        bottom: b.y + c.bottom(),
+                    },
+                    MONITOR_DEFAULTTONEAREST,
+                )
+            } else {
+                let p = pointer();
+                MonitorFromPoint(POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST)
+            };
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(mon, &mut info) != 0 {
+                let r = info.rcMonitor;
+                self.monitor = rect(
+                    r.left - b.x,
+                    r.top - b.y,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                );
+                let (mut dx, mut dy) = (96, 96);
+                if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) == 0 {
+                    self.scale = (dx as f32 / 96.).clamp(1., 3.)
+                }
+            }
+        }
+    }
+    fn radius(&self) -> i32 {
+        (5. * self.scale) as i32
+    }
+    fn bar(&self) -> Option<Toolbar> {
+        if self.editor.dragging() || self.hide_controls {
+            return None;
+        }
+        Some(Toolbar::new(
+            self.editor.crop?,
+            self.monitor,
+            self.scale,
+            self.menu,
+            &self.swatches,
+        ))
+    }
+    pub fn local(&self, p: Pt) -> Pt {
+        pt(p.x - self.bounds.x, p.y - self.bounds.y)
+    }
+    pub fn pin_bounds(&self) -> Option<Area> {
+        let c = self.editor.crop?;
+        Some(rect(self.bounds.x + c.x, self.bounds.y + c.y, c.w, c.h))
+    }
+    pub fn picker(&mut self) -> bool {
+        if self.editor.dragging() {
+            return false;
+        }
+        self.editor.commit();
+        // Keep a frozen, full-brightness view without selection chrome. A
+        // finished mask must also cover the pixels seen by the eyedropper.
+        if !self.editor.marks.is_empty() {
+            let Some(src) = Surface::new(self.bounds.w, self.bounds.h) else {
+                return false;
+            };
+            if !src.copy(&self.original, self.editor.bounds, pt(0, 0))
+                || !src.compose(&self.editor, pt(0, 0), false)
+            {
+                return false;
+            }
+            self.sampled = Some(src);
+        }
+        self.focus = self.local(pointer());
+        self.menu = None;
+        self.hover = None;
+        self.picking = true;
+        self.update_monitor();
+        true
+    }
+    pub fn leave_picker(&mut self) {
+        self.picking = false;
+        self.sampled = None;
+        self.update_monitor();
+    }
+    pub fn sample(&self) -> Option<u32> {
+        color::sample(self.sampled.as_ref().unwrap_or(&self.original), self.focus)
+    }
+    pub fn paint(&self, dc: HDC) {
+        let e = &self.editor;
+        if self.picking {
+            let src = self.sampled.as_ref().unwrap_or(&self.original);
+            self.frame.copy(src, e.bounds, pt(0, 0));
+            Loupe {
+                focus: self.focus,
+                monitor: self.monitor,
+                scale: self.scale,
+                full: true,
+            }
+            .draw(src, &self.frame, e.bounds);
+        } else {
+            self.frame.copy(&self.dimmed, e.bounds, pt(0, 0));
+            if let Some(c) = e.crop {
+                self.frame.copy(&self.original, c, pt(c.x, c.y));
+                if !self.frame.compose(e, pt(0, 0), true) {
+                    unsafe {
+                        PatBlt(self.frame.dc, c.x, c.y, c.w, c.h, BLACKNESS);
+                    }
+                }
+            }
+            if !self.hide_controls || e.crop.is_none() || e.adjusting() {
+                if let Some(g) = Canvas::new(&self.frame) {
+                    ui::overlay(
+                        &g,
+                        e,
+                        self.monitor,
+                        self.scale,
+                        self.bar().as_ref(),
+                        self.hover,
+                    )
+                }
+            }
+            if self.magnify && (e.adjusting() || e.crop.is_none()) {
+                Loupe {
+                    focus: self.focus,
+                    monitor: self.monitor,
+                    scale: self.scale,
+                    full: false,
+                }
+                .draw(&self.original, &self.frame, e.bounds);
+            }
+        }
+        unsafe {
+            BitBlt(
+                dc,
+                0,
+                0,
+                e.bounds.w,
+                e.bounds.h,
+                self.frame.dc,
+                0,
+                0,
+                SRCCOPY,
+            );
+        }
+    }
+    pub fn cursor(&self, p: Pt) -> *const u16 {
+        if self.picking {
+            return IDC_CROSS;
+        }
+        if self.bar().and_then(|b| b.hit(p)).is_some() {
+            return IDC_HAND;
+        }
+        if let Some(c) = self.editor.crop {
+            if let Some((x, y)) = c.edge(p, self.radius()) {
+                return if x == 0 {
+                    IDC_SIZENS
+                } else if y == 0 {
+                    IDC_SIZEWE
+                } else if x == y {
+                    IDC_SIZENWSE
+                } else {
+                    IDC_SIZENESW
+                };
+            }
+            if c.has(p) {
+                if self.editor.tool == Tool::Move || down(VK_SPACE) {
+                    return IDC_SIZEALL;
+                }
+                if self.editor.tool == Tool::Text {
+                    return IDC_IBEAM;
+                }
+            }
+        }
+        IDC_CROSS
+    }
+    pub fn move_mouse(&mut self, p: Pt) -> bool {
+        self.focus = p;
+        if self.picking {
+            self.update_monitor();
+            return true;
+        }
+        if self.editor.dragging() {
+            self.editor.motion(p, down(VK_SHIFT));
+            if self.editor.adjusting() {
+                self.update_monitor()
+            }
+            return true;
+        }
+        let old = self.hover;
+        self.hover = self.bar().and_then(|b| b.hit(p));
+        if self.magnify && self.editor.crop.is_none() {
+            self.update_monitor();
+            return true;
+        }
+        old != self.hover
+    }
+    pub fn press(&mut self, p: Pt) -> Option<Action> {
+        self.focus = p;
+        if self.picking {
+            return Some(Action::Sample);
+        }
+        if let Some(a) = self.bar().and_then(|b| b.hit(p)) {
+            return Some(a);
+        }
+        self.hover = None;
+        if self.menu.take().is_some() {
+            return None;
+        }
+        self.editor.start(p, self.radius(), down(VK_SPACE));
+        None
+    }
+    pub fn release(&mut self, p: Pt) {
+        if self.editor.dragging() {
+            self.editor.finish(p, down(VK_SHIFT));
+            self.update_monitor();
+        }
+    }
+    pub fn key(&mut self, k: u16) -> Option<Action> {
+        use Action::*;
+        if self.picking {
+            match k {
+                VK_ESCAPE | VK_I => {
+                    if self.standalone {
+                        return Some(Cancel);
+                    }
+                    self.leave_picker()
+                }
+                VK_TAB => color::FORMAT.set((color::FORMAT.get() + 1) % color::FORMATS.len()),
+                VK_1..=VK_5 => color::FORMAT.set((k - VK_1) as usize),
+                VK_RETURN => return Some(Sample),
+                VK_C if down(VK_CONTROL) => return Some(Sample),
+                VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
+                    let mut p = self.focus;
+                    match k {
+                        VK_LEFT => p.x -= 1,
+                        VK_RIGHT => p.x += 1,
+                        VK_UP => p.y -= 1,
+                        _ => p.y += 1,
+                    }
+                    if self.editor.bounds.has(p) {
+                        self.focus = p;
+                        unsafe {
+                            SetCursorPos(self.bounds.x + p.x, self.bounds.y + p.y);
+                        }
+                        self.update_monitor();
+                    }
+                }
+                _ => (),
+            }
+            return None;
+        }
+        if !self.editor.typing() && !down(VK_CONTROL) {
+            if k == VK_M {
+                self.magnify = !self.magnify;
+                self.update_monitor();
+                return None;
+            }
+            if k == VK_I && !self.editor.dragging() {
+                return Some(Picker);
+            }
+        }
+        let e = &mut self.editor;
+        if k == VK_ESCAPE {
+            if self.menu.take().is_some() {
+                return None;
+            }
+            if e.typing() {
+                e.draft = None;
+                return None;
+            }
+            return Some(Cancel);
+        }
+        if e.dragging() {
+            return None;
+        }
+        if k == VK_TAB && e.crop.is_some() {
+            self.menu = None;
+            self.hover = None;
+            self.hide_controls = !self.hide_controls;
+            return None;
+        }
+        if down(VK_CONTROL) {
+            return match k {
+                VK_C => Some(Copy),
+                VK_S => Some(Save),
+                VK_D => Some(Upload),
+                VK_P => Some(Pin),
+                VK_Z if down(VK_SHIFT) => Some(Redo),
+                VK_Z => Some(Undo),
+                VK_Y => Some(Redo),
+                VK_A => {
+                    e.all();
+                    self.update_monitor();
+                    None
+                }
+                _ => None,
+            };
+        }
+        if e.typing() {
+            let m = e.draft.as_mut().unwrap();
+            match k {
+                VK_BACK => {
+                    m.text.pop();
+                }
+                VK_RETURN if down(VK_SHIFT) => m.text.push('\n'),
+                VK_RETURN => e.commit(),
+                _ => (),
+            }
+            return None;
+        }
+        e.crop?;
+        match k {
+            VK_RETURN => Some(Copy),
+            VK_V => Some(Pick(Tool::Move)),
+            VK_P => Some(Pick(Tool::Pen)),
+            VK_L => Some(Pick(Tool::Line)),
+            VK_A => Some(Pick(Tool::Arrow)),
+            VK_R => Some(Pick(Tool::Box)),
+            VK_H => Some(Pick(Tool::Highlight)),
+            VK_T => Some(Pick(Tool::Text)),
+            VK_B => Some(Pick(Tool::Blur)),
+            VK_X => Some(Pick(Tool::Pixelate)),
+            VK_D => Some(Pick(Tool::Redact)),
+            VK_OEM_4 => Some(Width((e.width - 1).max(1))),
+            VK_OEM_6 => Some(Width((e.width + 1).min(20))),
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
+                let mut c = e.crop.unwrap();
+                let n = if down(VK_SHIFT) { 10 } else { 1 };
+                match k {
+                    VK_LEFT => c.x -= n,
+                    VK_RIGHT => c.x += n,
+                    VK_UP => c.y -= n,
+                    _ => c.y += n,
+                }
+                e.crop = Some(c.within(e.bounds));
+                self.update_monitor();
+                None
+            }
+            _ => None,
+        }
+    }
+    pub fn character(&mut self, u: u16) {
+        if !self.editor.typing() || down(VK_CONTROL) {
+            return;
+        }
+        if (0xd800..=0xdbff).contains(&u) {
+            self.surrogate = Some(u);
+            return;
+        }
+        for c in char::decode_utf16(self.surrogate.take().into_iter().chain([u])).flatten() {
+            if !c.is_control() {
+                self.editor.draft.as_mut().unwrap().text.push(c)
+            }
+        }
+    }
+    pub fn apply(&mut self, a: Action) {
+        use Action::*;
+        let e = &mut self.editor;
+        self.hover = None;
+        let prev = self.menu.take();
+        if a == Palette && prev != Some(Palette) {
+            self.swatches = e
+                .crop
+                .and_then(|c| {
+                    if e.marks.is_empty() && e.draft.is_none() {
+                        Some(color::dominant(&self.original, c))
+                    } else {
+                        let img = self.original.export(e)?;
+                        Some(color::dominant(&img, rect(0, 0, c.w, c.h)))
+                    }
+                })
+                .unwrap_or_default();
+        }
+        match a {
+            Palette | Size => {
+                if prev != Some(a) {
+                    self.menu = Some(a)
+                }
+            }
+            Width(n) => {
+                e.width = n;
+                if let Some(m) = &mut e.draft {
+                    m.width = n
+                }
+            }
+            Color(c) | Swatch(c) => {
+                e.set_color(c);
+                if let Some(m) = &mut e.draft {
+                    m.color = c
+                }
+            }
+            Pick(tool) => {
+                e.commit();
+                e.tool = tool
+            }
+            Undo => e.undo(),
+            Redo => e.redo(),
+            _ => (),
+        }
+    }
+    pub fn output(&mut self) -> Option<Surface> {
+        self.editor.commit();
+        self.original.export(&self.editor)
+    }
+}
+
+pub fn save_dialog(hwnd: HWND, img: &Surface) -> Result<bool, &'static str> {
+    unsafe {
+        let mut time = SYSTEMTIME::default();
+        GetLocalTime(&mut time);
+        let name = wide(&format!(
+            "Skrinsut {:04}-{:02}-{:02} {:02}.{:02}.{:02}.png",
+            time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond
+        ));
+        let mut path = vec![0u16; 32768];
+        path[..name.len()].copy_from_slice(&name);
+        let filter = wide("PNG image (*.png)\0*.png\0");
+        let ext = wide("png");
+        let mut dialog = OPENFILENAMEW {
+            lStructSize: size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: hwnd,
+            lpstrFilter: filter.as_ptr(),
+            lpstrFile: path.as_mut_ptr(),
+            nMaxFile: path.len() as u32,
+            lpstrDefExt: ext.as_ptr(),
+            Flags: OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+        if GetSaveFileNameW(&mut dialog) == 0 {
+            return if CommDlgExtendedError() == 0 {
+                Ok(false)
+            } else {
+                Err("Could not open the save dialog.")
+            };
+        }
+        if img.png(&path) {
+            Ok(true)
+        } else {
+            Err("Could not save the PNG. Try another folder or filename.")
+        }
+    }
+}

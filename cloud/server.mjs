@@ -1,0 +1,400 @@
+import { createServer } from 'node:http'
+import { createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { promisify } from 'node:util'
+import { DatabaseSync } from 'node:sqlite'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { spawn } from 'node:child_process'
+import sharp from 'sharp'
+
+const root = fileURLToPath(new URL('.', import.meta.url))
+const secret = (n = 32) => randomBytes(n).toString('base64url')
+const derive = promisify(scrypt)
+const MAX = 20 * 1024 * 1024
+const lifetime = { never: 0, hour: 3600, day: 86400, week: 604800, month: 2592000 }
+const mime = {
+  'index.html': 'text/html',
+  'app.js': 'text/javascript',
+  'style.css': 'text/css',
+  'mark.svg': 'image/svg+xml',
+}
+const assets = Object.fromEntries(
+  Object.keys(mime).map((k) => [k, readFileSync(join(root, 'web', k), 'utf8')]),
+)
+const safe = (a, b) => {
+  const x = Buffer.from(a),
+    y = Buffer.from(b)
+  return x.length === y.length && timingSafeEqual(x, y)
+}
+function fail(status, message) {
+  throw Object.assign(new Error(message), { status })
+}
+function expiry(v) {
+  if (typeof v !== 'string' || !Object.hasOwn(lifetime, v)) fail(400, 'Unknown expiration.')
+  return lifetime[v] ? Date.now() + 1000 * lifetime[v] : null
+}
+async function body(req, max = 4096) {
+  if (+req.headers['content-length'] > max) fail(413, 'File too large. The limit is 20 MiB.')
+  const chunks = []
+  let size = 0
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length
+    if (size > max) fail(413, 'Request too large.')
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+async function json(req) {
+  const data = await body(req)
+  try {
+    const obj = JSON.parse(data)
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj
+  } catch {}
+  fail(400, 'Invalid request.')
+}
+function title(text) {
+  return (
+    String(text ?? '')
+      .replace(/[\x00-\x1f\x7f]/g, ' ')
+      .trim()
+      .slice(0, 100) || 'Screenshot'
+  )
+}
+function getKey(dir, name, env) {
+  if (env) {
+    if (!/^[a-zA-Z0-9_-]{32,128}$/.test(env)) throw Error(name + ' needs 32–128 URL-safe characters.')
+    return env
+  }
+  const path = join(dir, name + '.key')
+  if (!existsSync(path)) writeFileSync(path, secret() + '\n', { mode: 0o600, flag: 'wx' })
+  const key = readFileSync(path, 'utf8').trim()
+  if (!/^[a-zA-Z0-9_-]{32,128}$/.test(key)) throw Error('Invalid ' + name + '.key')
+  return key
+}
+export function createCloud({ dir, origin, admin, upload }) {
+  const url = new URL(origin)
+  if (
+    url.origin !== origin ||
+    (url.protocol !== 'https:' &&
+      !(url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname)))
+  )
+    throw Error('Use a bare HTTPS origin or HTTP on localhost, without a trailing slash.')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const ownerKey = getKey(dir, 'owner', admin)
+  const uploadKey = getKey(dir, 'upload', upload)
+  if (ownerKey === uploadKey) throw Error('Owner and upload keys must differ.')
+  const config = 'server=' + origin + '\ntoken=' + uploadKey + '\nexpiry=never\n'
+  const db = new DatabaseSync(join(dir, 'gallery.sqlite'))
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;')
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS shots(id TEXT PRIMARY KEY,title TEXT,created INTEGER,expires INTEGER,pass TEXT,w INTEGER,h INTEGER,size INTEGER,png BLOB,thumb BLOB); CREATE INDEX IF NOT EXISTS recent ON shots(created DESC); CREATE INDEX IF NOT EXISTS expiry ON shots(expires);',
+  )
+  const fields = 'id,title,created,expires,w,h,size,pass IS NOT NULL AS locked'
+  const purge = () => db.prepare('DELETE FROM shots WHERE expires IS NOT NULL AND expires<=?').run(Date.now())
+  purge()
+  const timer = setInterval(purge, 60000).unref()
+  let oneTime = secret(),
+    issued = Date.now(),
+    inFlight = 0
+  const attempts = new Map()
+  function throttle(id) {
+    let row = attempts.get(id)
+    if (!row || row.until < Date.now()) {
+      row = { count: 0, until: Date.now() + 60000 }
+      if (attempts.size > 1024) attempts.delete(attempts.keys().next().value)
+      attempts.set(id, row)
+    }
+    if (++row.count > 15) fail(429, 'Too many attempts. Try again in a minute.')
+  }
+  const sessions = new Map()
+  // Bound memory spent on scrypt even across different protected links.
+  let passwordJobs = 0
+  async function passwordHash(password, salt) {
+    if (passwordJobs >= 2) fail(429, 'The server is busy. Retry shortly.')
+    passwordJobs++
+    try {
+      return (await derive(password, salt, 32)).toString('hex')
+    } finally {
+      passwordJobs--
+    }
+  }
+  const sign = (text) => createHmac('sha256', ownerKey).update(text).digest('base64url')
+  const server = createServer({ requestTimeout: 45000, headersTimeout: 10000 }, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    )
+    const send = (code, data, type = 'application/json') => {
+      res.writeHead(code, { 'Content-Type': type })
+      res.end(type === 'application/json' ? JSON.stringify(data) : data)
+    }
+    const ok = (obj) => send(200, obj)
+    const cookie = (name, value, age) =>
+      res.setHeader(
+        'Set-Cookie',
+        name +
+          '=' +
+          value +
+          '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' +
+          age +
+          (url.protocol === 'https:' ? '; Secure' : ''),
+      )
+    try {
+      if (req.headers.host !== url.host) fail(400, 'Server address mismatch.')
+      const { pathname: path, searchParams: q } = new URL(req.url, origin)
+      const method = req.method,
+        read = method === 'GET' || method === 'HEAD'
+      const cookies = Object.fromEntries((req.headers.cookie || '').split(/;\s*/).map((s) => s.split('=')))
+      const sid = cookies.skr_owner
+      const owner = sessions.get(sid) > Date.now()
+      const bearer = safe(req.headers.authorization || '', 'Bearer ' + uploadKey)
+      if (
+        !read &&
+        ((req.headers.origin && req.headers.origin !== origin) ||
+          (!bearer && req.headers['x-skrinsut'] !== '1'))
+      )
+        fail(403, 'Invalid request origin.')
+      const file = path.slice(1)
+      if (read && file !== 'index.html' && Object.hasOwn(assets, file))
+        return send(200, assets[file], mime[file] + '; charset=utf-8')
+      const page = (tags = '', status = 200) =>
+        send(status, assets['index.html'].replace('<!--meta-->', tags), 'text/html; charset=utf-8')
+      if (read && path === '/') return page()
+      if (read && path === '/health') return ok({ ok: true })
+      if (method === 'POST' && path === '/api/login') {
+        throttle('login')
+        const { key } = await json(req)
+        if (
+          typeof key !== 'string' ||
+          !(safe(key, ownerKey) || (oneTime && Date.now() - issued < 300000 && safe(key, oneTime)))
+        )
+          fail(401, 'Invalid or expired sign-in key.')
+        oneTime = null
+        attempts.delete('login')
+        for (const [id, until] of sessions) if (until <= Date.now()) sessions.delete(id)
+        if (sessions.size >= 50) sessions.delete(sessions.keys().next().value)
+        const id = secret()
+        sessions.set(id, Date.now() + 86400000)
+        cookie('skr_owner', id, 86400)
+        return ok({ ok: true })
+      }
+      if (method === 'POST' && path === '/api/logout') {
+        sessions.delete(sid)
+        cookie('skr_owner', '', 0)
+        return ok({ ok: true })
+      }
+      if (path === '/api/connect' && method === 'POST') {
+        if (!owner) fail(401, 'Sign in to connect a desktop.')
+        res.setHeader('Content-Disposition', 'attachment; filename="Cloud.skrinsut"')
+        return send(200, config, 'text/plain')
+      }
+      if (path === '/api/images' && method === 'POST') {
+        if (!owner && !bearer) fail(401, 'A valid upload key is required.')
+        if (!['image/png', 'image/jpeg', 'image/webp'].includes(req.headers['content-type']))
+          fail(415, 'Choose a PNG, JPEG or WebP image.')
+        const expires = expiry(q.get('expiry') || 'never')
+        if (inFlight >= 3) fail(503, 'The server is busy. Retry shortly.')
+        inFlight++
+        try {
+          const bytes = await body(req, MAX)
+          if (!(
+            bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ||
+            (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) ||
+            (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP')
+          ))
+            fail(422, 'Unrecognized image format.')
+          let png, thumb, info
+          try {
+            const image = sharp(bytes, { limitInputPixels: 40000000, failOn: 'warning' })
+            const meta = await image.metadata()
+            if (!['png', 'jpeg', 'webp'].includes(meta.format) || (meta.pages || 1) > 1) throw Error()
+            const result = await image.autoOrient().png().toBuffer({ resolveWithObject: true })
+            png = result.data
+            info = result.info
+            thumb = await sharp(png, { limitInputPixels: 40000000 })
+              .resize({ width: 640, height: 400, fit: 'inside', withoutEnlargement: true })
+              .webp({ quality: 83 })
+              .toBuffer()
+          } catch {
+            fail(422, 'Use a valid still PNG, JPEG or WebP up to 40 megapixels.')
+          }
+          if (png.length > MAX * 2) fail(413, 'The converted PNG exceeds 40 MiB.')
+          const id = secret(18),
+            created = Date.now()
+          const name = title(
+            q.get('title') || 'Screenshot ' + new Date(created).toISOString().slice(0, 16).replace('T', ' '),
+          )
+          db.prepare('INSERT INTO shots VALUES(?,?,?,?,NULL,?,?,?,?,?)').run(
+            id,
+            name,
+            created,
+            expires,
+            info.width,
+            info.height,
+            png.length,
+            png,
+            thumb,
+          )
+          if (req.headers.accept === 'text/plain') return send(201, id, 'text/plain')
+          return send(201, { id, url: origin + '/s/' + id, direct: origin + '/i/' + id + '.png', expires })
+        } finally {
+          inFlight--
+        }
+      }
+      if (path === '/api/images' && read) {
+        if (!owner) fail(401, 'Sign in to see your screenshots.')
+        purge()
+        const offset = Math.max(0, parseInt(q.get('offset')) || 0)
+        const filter = { locked: ' AND pass IS NOT NULL', expiring: ' AND expires IS NOT NULL' }[
+          q.get('filter')
+        ]
+        const where = ' WHERE instr(lower(title),lower(?))>0' + (typeof filter === 'string' ? filter : '')
+        const search = (q.get('q') || '').slice(0, 100)
+        const stats = db.prepare('SELECT count(*) total,coalesce(sum(size),0) bytes FROM shots').get()
+        const { count } = db.prepare('SELECT count(*) count FROM shots' + where).get(search)
+        const images = db
+          .prepare('SELECT ' + fields + ' FROM shots' + where + ' ORDER BY created DESC,id LIMIT 30 OFFSET ?')
+          .all(search, offset)
+        return ok({ ...stats, count, images })
+      }
+      const match = path.match(
+        /^\/(s|i|thumb|api\/images|api\/view|api\/unlock)\/([A-Za-z0-9_-]{24})(\.png)?$/,
+      )
+      if (!match || (match[1] === 'i') !== !!match[3]) fail(404, 'Not found.')
+      const [, route, id] = match
+      if ((route === 'api/images' || route === 'thumb') && !owner) fail(401, 'Sign in first.')
+      const row = db
+        .prepare('SELECT ' + fields + ',pass FROM shots WHERE id=? AND (expires IS NULL OR expires>?)')
+        .get(id, Date.now())
+      if (!row && route === 's' && read) return page('', 404)
+      if (!row) fail(404, 'This link has expired or been deleted.')
+      const { pass, ...item } = row
+      if (pass || route === 'thumb') res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+      const grant = 'skr_' + id
+      const [until, proof] = (cookies[grant] || '').split('.')
+      const unlocked =
+        owner || !pass || (Number(until) > Date.now() && safe(proof || '', sign(id + pass + until)))
+      if (read && route === 's') {
+        const meta =
+          '<meta property="og:title" content="Shared screenshot · Skrinsut"><meta property="og:type" content="website">'
+        return page(
+          meta +
+            (pass
+              ? ''
+              : '<meta property="og:image" content="' +
+                origin +
+                '/i/' +
+                id +
+                '.png"><meta name="twitter:card" content="summary_large_image">'),
+        )
+      }
+      if (method === 'POST' && route === 'api/unlock' && pass) {
+        throttle('share:' + id)
+        const { password } = await json(req)
+        const [salt, digest] = pass.split('.')
+        if (
+          typeof password !== 'string' ||
+          password.length > 200 ||
+          !safe(await passwordHash(password, salt), digest)
+        )
+          fail(403, 'Incorrect password.')
+        const end = Date.now() + 3600000
+        cookie(grant, end + '.' + sign(id + pass + end), 3600)
+        return ok({ ok: true })
+      }
+      if (!unlocked) fail(403, 'Password required.')
+      if (route === 'api/view' && read) return ok(item)
+      if (read && (route === 'i' || route === 'thumb')) {
+        const preview = route === 'thumb'
+        const data = db
+          .prepare('SELECT ' + (preview ? 'thumb' : 'png') + ' AS image FROM shots WHERE id=?')
+          .get(id)
+        if (q.has('download'))
+          res.setHeader('Content-Disposition', 'attachment; filename="Skrinsut-' + id + '.png"')
+        return send(200, data.image, preview ? 'image/webp' : 'image/png')
+      }
+      if (route === 'api/images' && method === 'DELETE') {
+        db.prepare('DELETE FROM shots WHERE id=?').run(id)
+        return ok({ ok: true })
+      }
+      if (route === 'api/images' && method === 'PATCH') {
+        const data = await json(req)
+        const expires = data.expiry === undefined ? row.expires : expiry(data.expiry)
+        let next = pass
+        if (data.password === null) next = null
+        else if (data.password !== undefined) {
+          if (typeof data.password !== 'string' || data.password.length < 8 || data.password.length > 200)
+            fail(400, 'Use a password of 8–200 characters.')
+          const salt = secret(16)
+          next = salt + '.' + (await passwordHash(data.password, salt))
+        }
+        db.prepare('UPDATE shots SET title=?,expires=?,pass=? WHERE id=?').run(
+          title(data.title ?? row.title),
+          expires,
+          next,
+          id,
+        )
+        return ok({ ok: true })
+      }
+      fail(405, 'Method not allowed.')
+    } catch (e) {
+      if (!e.status) console.error('Request failed:', e.code || e.name)
+      if (!res.headersSent)
+        send(e.status || 500, { error: e.status ? e.message : 'The server could not finish that request.' })
+      req.resume()
+    }
+  })
+  server.on('close', () => {
+    clearInterval(timer)
+    db.close()
+  })
+  return { server, config, loginLink: origin + '/#login=' + oneTime }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const local = process.argv.includes('--local')
+  const port = local ? 47831 : Number(process.env.PORT || 47831)
+  const origin = local ? 'http://127.0.0.1:47831' : process.env.PUBLIC_URL || 'http://127.0.0.1:' + port
+  const dir = resolve(local ? join(root, 'data') : process.env.DATA_DIR || join(root, 'data'))
+  const { server, config, loginLink } = createCloud({
+    dir,
+    origin,
+    admin: local ? undefined : process.env.OWNER_KEY,
+    upload: local ? undefined : process.env.UPLOAD_KEY,
+  })
+  server.on('error', (e) => {
+    console.error(
+      e.code === 'EADDRINUSE' ? 'Port already in use. Check whether Skrinsut Cloud is running.' : e.message,
+    )
+    process.exitCode = 1
+  })
+  server.listen(port, local ? '127.0.0.1' : process.env.HOST || '127.0.0.1', () => {
+    console.log('Skrinsut Cloud   ' + origin + '\nData directory   ' + dir + '\nStop with Ctrl+C.')
+    if (local) {
+      if (process.env.LOCALAPPDATA) {
+        const folder = join(process.env.LOCALAPPDATA, 'Skrinsut')
+        mkdirSync(folder, { recursive: true })
+        const file = join(folder, 'cloud.ini')
+        if (!existsSync(file)) writeFileSync(file, config, { mode: 0o600, flag: 'wx' })
+        else if (readFileSync(file, 'utf8').trim() !== config.trim())
+          console.log('Kept your existing desktop settings. Use Connect desktop to switch servers.')
+      }
+      console.log('Local links only work on this PC. Sign in again with data/owner.key.')
+      if (process.platform === 'win32' && !process.argv.includes('--no-browser'))
+        spawn(
+          join(process.env.SystemRoot, 'System32', 'rundll32.exe'),
+          ['url.dll,FileProtocolHandler', loginLink],
+          {
+            windowsHide: true,
+            stdio: 'ignore',
+          },
+        ).unref()
+    }
+  })
+  for (const event of ['SIGTERM', 'SIGINT']) process.once(event, () => server.close())
+}
