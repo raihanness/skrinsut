@@ -15,6 +15,7 @@ const paths = {
   arrow: 'M4 12h16m-7-7 7 7-7 7',
   back: 'M20 12H4m7 7-7-7 7-7',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+  eye: 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   download: 'M4 15v5h16v-5M12 3v12M6 9l6 6 6-6',
   trash: 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
   edit: 'M4 16 16 4l4 4L8 20H4zM13 7l4 4',
@@ -26,6 +27,8 @@ const icon = (k) =>
 document.querySelectorAll('[data-i]').forEach((i) => (i.innerHTML = icon(i.dataset.i)))
 const shared = location.pathname.startsWith('/s/') ? location.pathname.slice(3) : null
 const local = location.protocol === 'http:'
+const ownerCheck = !!document.querySelector('meta[name="owner-check"]')
+const viewLabel = (count) => count.toLocaleString() + (count === 1 ? ' view' : ' views')
 const share = (id) => location.origin + '/s/' + id
 const direct = (id) => location.origin + '/i/' + id + '.png'
 const size = (n) => (n > 1048575 ? (n / 1048576).toFixed(1) + ' MB' : Math.ceil(n / 1024) + ' KB')
@@ -101,6 +104,10 @@ modal.onclick = (e) => {
     modal.close()
 }
 function login() {
+  if (ownerCheck && (!$('library').hidden || !$('keysPage').hidden)) {
+    location.replace('/')
+    return
+  }
   previous = ''
   if (modal.open) modal.close()
   $('keysPage').hidden = true
@@ -113,7 +120,11 @@ function login() {
     $('loginTitle').textContent = 'Protected screenshot'
     $('loginHelp').textContent = 'Enter the password from the person who shared this link.'
     $('keyLabel').textContent = 'Password'
+    $('key').autocomplete = 'off'
+    $('key').maxLength = 200
     $('hint').hidden = true
+  } else if (!local) {
+    $('hint').textContent = ownerCheck ? 'Verification is valid for one attempt within two minutes.' : 'Only the gallery owner can sign in.'
   }
   $('key').focus()
 }
@@ -125,7 +136,24 @@ $('access').onsubmit = guard(async (e) => {
     await api('unlock/' + shared, 'POST', { password: key })
     await showShared()
   } else {
-    await api('login', 'POST', { key })
+    const submit = e.currentTarget.querySelector('button')
+    if (submit.disabled) return
+    submit.disabled = true
+    try {
+      await api('login', 'POST', { key })
+    } catch (err) {
+      if (ownerCheck) {
+        $('loginHelp').textContent = err.message
+        $('key').disabled = $('key').hidden = $('keyLabel').hidden = $('hint').hidden = true
+        submit.textContent = 'Verify again'
+        submit.type = 'button'
+        submit.onclick = () => location.replace('/')
+        return
+      }
+      throw err
+    } finally {
+      submit.disabled = false
+    }
     await load()
   }
 })
@@ -133,6 +161,17 @@ $('logout').onclick = guard(async () => {
   await api('logout', 'POST')
   location.replace('/')
 })
+$('logoutAll').onclick = () => {
+  popup(
+    '<div class="pad"><h2>Sign out all browsers?</h2><p>This includes the current browser. You will need your owner key to sign in again. Upload keys and shared links will keep working.</p>' +
+      '<div class="actions"><button id="keepSessions">Cancel</button><button id="endSessions" class="danger">Sign out everywhere</button></div></div>',
+  )
+  $('keepSessions').onclick = () => modal.close()
+  $('endSessions').onclick = guard(async () => {
+    await api('logout-all', 'POST')
+    location.replace('/')
+  })
+}
 $('connect').onclick = guard(async () => {
   const active = (await api('keys')).filter(activeKey)
   if (!active.length) {
@@ -181,6 +220,12 @@ function card(item) {
   get('.name').onclick = get('.preview').onclick = () => viewer(item)
   get('.meta-date').textContent = date(item.created)
   get('.meta-size').textContent = size(item.size)
+  const views = document.createElement('span')
+  views.className = 'meta-views'
+  views.title = views.ariaLabel = viewLabel(item.views)
+  views.innerHTML = icon('eye')
+  views.append(item.views.toLocaleString())
+  get('.meta-text').append(views)
   get('.icon').onclick = () => copy(share(item.id))
   return el
 }
@@ -212,8 +257,8 @@ async function load(more = false, background = false) {
   $('uploader').value = uploader
   $('library').hidden = $('tools').hidden = $('foot').hidden = false
   $('location').textContent = local ? 'Local server (this PC only)' : location.host
-  const { total, count, bytes, images } = result
-  $('stats').textContent = total + ' image' + (total === 1 ? '' : 's') + ', ' + size(bytes) + ' stored'
+  const { total, count, bytes, images, views } = result
+  $('stats').textContent = total + ' image' + (total === 1 ? '' : 's') + ', ' + size(bytes) + ' stored, ' + viewLabel(views)
   if (!more) $('items').replaceChildren()
   images.forEach((item) => $('items').append(card(item)))
   $('more').hidden = offset + images.length >= count
@@ -335,6 +380,7 @@ function viewer(item) {
   const parts = [
     [item.w + ' × ' + item.h, true],
     [size(item.size), true],
+    !shared ? [viewLabel(item.views), true] : null,
     !shared && names.has(item.uploader) ? ['Uploaded by ' + names.get(item.uploader), false] : null,
     item.locked ? ['Password protected', false] : null,
     item.expires ? ['Expires ' + date(item.expires), false] : null,
@@ -348,6 +394,12 @@ function viewer(item) {
     }),
   )
   const photo = $('photo')
+  if (shared && item.viewToken) {
+    photo.addEventListener('load', () => {
+      // Count successful viewer loads only. A counter failure never blocks viewing.
+      api('view/' + item.id, 'POST', { token: item.viewToken }).catch(() => {})
+    }, { once: true })
+  }
   photo.src = direct(item.id)
   photo.onerror = () => ($('read').textContent = 'Image unavailable, link may have expired')
   $('link').onclick = () => copy(share(item.id))
@@ -443,7 +495,7 @@ async function showShared() {
 }
 guard(async () => {
   if (shared) return showShared()
-  if (location.hash.startsWith('#login=')) {
+  if (local && !ownerCheck && location.hash.startsWith('#login=')) {
     const key = location.hash.slice(7)
     history.replaceState(null, '', '/')
     try {

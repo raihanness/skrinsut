@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
-import { promisify } from 'node:util'
+import { parseEnv, promisify } from 'node:util'
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -17,6 +17,7 @@ const lifetime = { never: 0, hour: 3600, day: 86400, week: 604800, month: 259200
 const mime = {
   'index.html': 'text/html',
   'app.js': 'text/javascript',
+  'challenge.js': 'text/javascript',
   'style.css': 'text/css',
   'Geist.woff2': 'font/woff2',
   'Geist-OFL.txt': 'text/plain',
@@ -75,7 +76,68 @@ function getKey(dir, name, env) {
   if (!/^[a-zA-Z0-9_-]{32,128}$/.test(key)) throw Error('Invalid ' + name + '.key')
   return key
 }
-export function createCloud({ dir, origin, admin, upload }) {
+// Short-lived, single-use tickets. Keep memory bounded even when a viewer
+// never loads the PNG or abandons the sign-in flow.
+function tickets(limit) {
+  const pending = new Map()
+  const valid = (id, purpose) => {
+    const entry = pending.get(id)
+    return !!entry && entry.purpose === purpose && entry.until > Date.now()
+  }
+  return {
+    issue(purpose) {
+      if (pending.size >= limit) pending.delete(pending.keys().next().value)
+      const id = secret()
+      pending.set(id, { purpose, until: Date.now() + 120000 })
+      return id
+    },
+    valid,
+    consume(id, purpose) {
+      return valid(id, purpose) && pending.delete(id)
+    },
+  }
+}
+
+const challengePage = readFileSync(join(root, 'web', 'challenge.html'), 'utf8')
+async function verifyTurnstile(token, secretKey, hostname) {
+  if (typeof token !== 'string' || !token.length || token.length > 2048)
+    fail(403, 'Please complete the verification.')
+  let data
+  try {
+    const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      body: new URLSearchParams({ secret: secretKey, response: token }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(7000),
+    })
+    if (!response.ok) throw Error()
+    data = await response.json()
+  } catch {
+    fail(503, 'Verification is unavailable. Please retry shortly.')
+  }
+  if (data?.success !== true || data.hostname !== hostname || data.action !== 'owner_login')
+    fail(403, 'Verification failed or expired. Please retry.')
+}
+
+// Tunnel deployments can keep these two credentials in the private data mount.
+// Do not import arbitrary file entries into the Node process environment.
+function turnstileSettings(dir) {
+  let text
+  try {
+    text = readFileSync(join(dir, 'turnstile.env'), 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT') return {}
+    throw Error('Cannot read turnstile.env. Check the file permissions.')
+  }
+  const settings = parseEnv(text)
+  const siteKey = settings.TURNSTILE_SITE_KEY
+  const secretKey = settings.TURNSTILE_SECRET_KEY
+  if (!siteKey || !secretKey || Object.keys(settings).length !== 2)
+    throw Error('Set both Turnstile keys in turnstile.env or remove the file.')
+  return { siteKey, secretKey }
+}
+
+export function createCloud({ dir, origin, admin, upload, siteKey = '', secretKey = '', local = false }) {
   const url = new URL(origin)
   if (
     url.origin !== origin ||
@@ -83,21 +145,44 @@ export function createCloud({ dir, origin, admin, upload }) {
       !(url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname)))
   )
     throw Error('Use a bare HTTPS origin or HTTP on localhost, without a trailing slash.')
+  if (!local && !siteKey && !secretKey) {
+    const file = turnstileSettings(dir)
+    siteKey = file.siteKey || ''
+    secretKey = file.secretKey || ''
+  }
+  const challenge = !!(siteKey || secretKey)
+  const validKey = (v) => typeof v === 'string' && /^[\w-]{1,256}$/.test(v)
+  if (challenge && (!validKey(siteKey) || !validKey(secretKey) || siteKey === secretKey))
+    throw Error('Configure both TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY with distinct valid values.')
+  const cookiePrefix = url.protocol === 'https:' ? '__Host-' : ''
+  const ownerCookie = cookiePrefix + 'skr_owner'
+  const verifyCookie = cookiePrefix + 'skr_verified'
+  const verification = tickets(128)
+  const views = tickets(4096)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const ownerKey = getKey(dir, 'owner', admin)
   const uploadKey = getKey(dir, 'upload', upload)
   if (ownerKey === uploadKey) throw Error('Owner and upload keys must differ.')
+  if (challenge && [ownerKey, uploadKey].some((k) => k === siteKey || k === secretKey))
+    throw Error('Turnstile keys must be separate from gallery credentials.')
   const db = new DatabaseSync(join(dir, 'gallery.sqlite'))
   db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;')
   db.exec(
     'CREATE TABLE IF NOT EXISTS shots(id TEXT PRIMARY KEY,title TEXT,created INTEGER,expires INTEGER,pass TEXT,w INTEGER,h INTEGER,size INTEGER,png BLOB,thumb BLOB); CREATE INDEX IF NOT EXISTS recent ON shots(created DESC); CREATE INDEX IF NOT EXISTS expiry ON shots(expires);',
   )
   const keys = uploadKeys(db, ownerKey, uploadKey, origin, fail)
+  // Preserve the original shots layout for older servers and rollback.
+  db.exec(`CREATE TABLE IF NOT EXISTS shot_views(
+    shot_id TEXT PRIMARY KEY REFERENCES shots(id) ON DELETE CASCADE,
+    views INTEGER NOT NULL DEFAULT 0
+  )`)
+  const recordView = db.prepare(`INSERT INTO shot_views(shot_id,views) VALUES(?,1)
+    ON CONFLICT(shot_id) DO UPDATE SET views=views+1`)
   const fields = 'id,title,created,expires,w,h,size,pass IS NOT NULL AS locked'
   const purge = () => db.prepare('DELETE FROM shots WHERE expires IS NOT NULL AND expires<=?').run(Date.now())
   purge()
   const timer = setInterval(purge, 60000).unref()
-  let oneTime = secret(),
+  let oneTime = !challenge && url.protocol === 'http:' ? secret() : null,
     issued = Date.now(),
     inFlight = 0
   const attempts = new Map()
@@ -132,12 +217,20 @@ export function createCloud({ dir, origin, admin, upload }) {
   const server = createServer({ requestTimeout: 45000, headersTimeout: 10000 }, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('X-Frame-Options', 'DENY')
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()')
     res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive')
     res.setHeader('Referrer-Policy', 'no-referrer')
-    res.setHeader(
-      'Content-Security-Policy',
-      "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
-    )
+    const policy = (verify = false) => {
+      const cf = verify ? ' https://challenges.cloudflare.com' : ''
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; script-src 'self'" + cf + "; connect-src 'self'; " +
+          (verify ? 'frame-src' + cf + '; ' : '') +
+          "style-src 'self'; font-src 'self'; img-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      )
+    }
+    policy()
     const send = (code, data, type = 'application/json') => {
       res.writeHead(code, { 'Content-Type': type })
       res.end(type === 'application/json' ? JSON.stringify(data) : data)
@@ -159,12 +252,13 @@ export function createCloud({ dir, origin, admin, upload }) {
       const method = req.method,
         read = method === 'GET' || method === 'HEAD'
       const cookies = Object.fromEntries((req.headers.cookie || '').split(/;\s*/).map((s) => s.split('=')))
-      const sid = cookies.skr_owner
+      const sid = cookies[ownerCookie]
       const owner = sessions.get(sid) > Date.now()
       const bearer = keys.authenticate(req.headers.authorization)
       if (
         !read &&
-        ((req.headers.origin && req.headers.origin !== origin) ||
+        ((req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) ||
+          (req.headers.origin && req.headers.origin !== origin) ||
           (!bearer && req.headers['x-skrinsut'] !== '1'))
       )
         fail(403, 'Invalid request origin.')
@@ -173,28 +267,47 @@ export function createCloud({ dir, origin, admin, upload }) {
         return send(200, assets[file], mime[file] + (mime[file].startsWith('text/') ? '; charset=utf-8' : ''))
       const page = (tags = '', status = 200) =>
         send(status, assets['index.html'].replace('<!--meta-->', tags), 'text/html; charset=utf-8')
-      if (read && path === '/') return page()
+      if (read && path === '/') {
+        if (challenge && !owner && !verification.valid(cookies[verifyCookie], 'owner')) {
+          policy(true)
+          return send(200, challengePage.replace('SITE_KEY', siteKey), 'text/html; charset=utf-8')
+        }
+        return page(challenge ? '<meta name="owner-check" content="required">' : '')
+      }
+      if (challenge && method === 'POST' && path === '/api/challenge') {
+        throttle('challenge')
+        const { token } = await json(req)
+        await verifyTurnstile(token, secretKey, url.hostname)
+        cookie(verifyCookie, verification.issue('owner'), 120)
+        return ok({ ok: true })
+      }
       if (read && path === '/health') return ok({ ok: true })
       if (method === 'POST' && path === '/api/login') {
-        throttle('login')
         const { key } = await json(req)
+        if (challenge && !verification.consume(cookies[verifyCookie], 'owner'))
+          fail(403, 'Please verify again before signing in.')
+        throttle('login')
         if (
           typeof key !== 'string' ||
           !(safe(key, ownerKey) || (oneTime && Date.now() - issued < 300000 && safe(key, oneTime)))
         )
           fail(401, 'Invalid or expired sign-in key.')
+        sessions.delete(sid)
         oneTime = null
         attempts.delete('login')
         for (const [id, until] of sessions) if (until <= Date.now()) sessions.delete(id)
         if (sessions.size >= 50) sessions.delete(sessions.keys().next().value)
         const id = secret()
         sessions.set(id, Date.now() + 86400000)
-        cookie('skr_owner', id, 86400)
+        cookie(ownerCookie, id, 86400)
         return ok({ ok: true })
       }
-      if (method === 'POST' && path === '/api/logout') {
-        sessions.delete(sid)
-        cookie('skr_owner', '', 0)
+      if (method === 'POST' && (path === '/api/logout' || path === '/api/logout-all')) {
+        if (path === '/api/logout-all') {
+          if (!owner) fail(401, 'Sign in to manage sessions.')
+          sessions.clear()
+        } else sessions.delete(sid)
+        cookie(ownerCookie, '', 0)
         return ok({ ok: true })
       }
       const keyRoute = path.match(/^\/api\/keys(?:\/([\w-]+)(?:\/(config|regenerate))?)?$/)
@@ -285,18 +398,22 @@ export function createCloud({ dir, origin, admin, upload }) {
         ]
         const uploader = q.get('uploader')
         const where =
-          ' FROM shots LEFT JOIN shot_uploads ON shot=id WHERE instr(lower(title),lower(?))>0' +
+          ' FROM shots LEFT JOIN shot_uploads ON shot=id LEFT JOIN shot_views ON shot_id=id' +
+          ' WHERE instr(lower(title),lower(?))>0' +
           (typeof filter === 'string' ? filter : '') +
           (uploader ? " AND coalesce(uploader,'legacy')=?" : '')
         const search = (q.get('q') || '').slice(0, 100)
         const args = uploader ? [search, uploader] : [search]
-        const stats = db.prepare('SELECT count(*) total,coalesce(sum(size),0) bytes FROM shots').get()
+        const stats = db.prepare(
+          'SELECT count(*) total,coalesce(sum(size),0) bytes,coalesce(sum(views),0) views ' +
+            'FROM shots LEFT JOIN shot_views ON shot_id=id',
+        ).get()
         const { count } = db.prepare('SELECT count(*) count' + where).get(...args)
         const images = db
           .prepare(
             'SELECT ' +
               fields +
-              ",coalesce(uploader,'legacy') AS uploader" +
+              ",coalesce(uploader,'legacy') AS uploader,coalesce(views,0) AS views" +
               where +
               ' ORDER BY created DESC,id LIMIT 30 OFFSET ?',
           )
@@ -309,6 +426,9 @@ export function createCloud({ dir, origin, admin, upload }) {
       if (!match || (match[1] === 'i') !== !!match[3]) fail(404, 'Not found.')
       const [, route, id] = match
       if ((route === 'api/images' || route === 'thumb') && !owner) fail(401, 'Sign in first.')
+      // Read the request first so access, expiration and the counter update
+      // are checked together without yielding to a concurrent edit or delete.
+      const event = method === 'POST' && route === 'api/view' ? await json(req) : null
       const row = db
         .prepare('SELECT ' + fields + ',pass FROM shots WHERE id=? AND (expires IS NULL OR expires>?)')
         .get(id, Date.now())
@@ -316,7 +436,7 @@ export function createCloud({ dir, origin, admin, upload }) {
       if (!row) fail(404, 'This link has expired or been deleted.')
       const { pass, ...item } = row
       if (pass || route === 'thumb') res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
-      const grant = 'skr_' + id
+      const grant = cookiePrefix + 'skr_' + id
       const [until, proof] = (cookies[grant] || '').split('.')
       const unlocked =
         owner || !pass || (Number(until) > Date.now() && safe(proof || '', sign(id + pass + until)))
@@ -349,7 +469,14 @@ export function createCloud({ dir, origin, admin, upload }) {
         return ok({ ok: true })
       }
       if (!unlocked) fail(403, 'Password required.')
-      if (route === 'api/view' && read) return ok(item)
+      if (route === 'api/view' && read) {
+        if (method === 'GET' && !owner) item.viewToken = views.issue(id)
+        return ok(item)
+      }
+      if (event) {
+        if (!owner && views.consume(event.token, id)) recordView.run(id)
+        return ok({ ok: true })
+      }
       if (read && (route === 'i' || route === 'thumb')) {
         const preview = route === 'thumb'
         const data = db
@@ -394,7 +521,7 @@ export function createCloud({ dir, origin, admin, upload }) {
     get config() {
       return keys.config('desktop', true)
     },
-    loginLink: origin + '/#login=' + oneTime,
+    loginLink: oneTime ? origin + '/#login=' + oneTime : origin,
   }
 }
 
@@ -406,8 +533,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const { server, config, loginLink } = createCloud({
     dir,
     origin,
+    local,
     admin: local ? undefined : process.env.OWNER_KEY,
     upload: local ? undefined : process.env.UPLOAD_KEY,
+    siteKey: local ? undefined : process.env.TURNSTILE_SITE_KEY,
+    secretKey: local ? undefined : process.env.TURNSTILE_SECRET_KEY,
   })
   server.on('error', (e) => {
     console.error(

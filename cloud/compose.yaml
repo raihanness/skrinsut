@@ -3,6 +3,8 @@ services:
     build: .
     restart: unless-stopped
     environment:
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
       PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:47831}
     ports:
       - "127.0.0.1:47831:47831"

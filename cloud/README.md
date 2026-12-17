@@ -42,6 +42,22 @@ Run `sh deploy-tunnel.sh`. Add a [published application route](https://developer
 
 Run `npm ci --omit=dev` with Node.js 24 or later. Set `PUBLIC_URL` in the process environment and run `npm start` behind an HTTPS proxy. The server listens on `127.0.0.1:47831` by default. Set `HOST`, `PORT` or `DATA_DIR` to override those defaults. The owner key is in the data directory.
 
+## Protect owner sign-in
+
+The server keeps `owner.key` and `upload.key` outside the web directory. It never sends the owner key to a visitor. Your browser sends the key when you sign in, so use HTTPS and a trusted device. Only a signed-in owner can download a desktop settings file. That file contains its upload token in plain text. For **My Desktop**, this is the original `upload.key` value until you regenerate it. Regenerating invalidates existing copies.
+
+Use **Upload keys → Sign out all browsers** to end all gallery sessions, including yours. This leaves desktop uploads and shared links working. If an upload token leaks, regenerate or revoke that key separately.
+
+### Optional Cloudflare Turnstile
+
+1. [Create a Managed widget](https://developers.cloudflare.com/turnstile/get-started/widget-management/dashboard/) for your gallery hostname, such as `shots.example.com`. A Cloudflare Tunnel alone doesn't enable Turnstile.
+2. Set `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` using the widget's own credentials. With **Cloudflare Tunnel**, create `turnstile.env` beside `owner.key` in the private data volume. Use one `NAME=value` per line, only those two entries, and the same owner and permissions as `owner.key`. For regular Compose use the private `.env`, or set the variables in the Node process environment. The site key is public. Keep the secret on the server.
+3. Recreate the gallery container or restart Node. Check in a private window that verification appears before the owner key form. Keep server access available while testing.
+
+Skrinsut [checks the verification token with Cloudflare](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/) and validates the hostname and action. A successful check allows one sign-in attempt within two minutes. The widget runs on a separate page. Shared links, password prompts and desktop uploads don't load it.
+
+Turnstile is off when both environment variables are empty and `turnstile.env` is absent. A partial configuration prevents startup. To recover if verification is unavailable, remove the file or unset both variables and restart. The Windows **Start Cloud** launcher stays local and skips Turnstile.
+
 ## Connect the Windows app
 
 1. Open your public URL and sign in with your owner key. Keep it private.
@@ -71,6 +87,7 @@ Upgrading from v0.3 keeps your existing key as **My Desktop**. The gallery label
 
 ## Sharing and storage
 
+- **Views** counts successful image loads on shared pages, starting when this version is installed. Refreshing the page can add a view. These counts exclude signed-in owner visits, thumbnails, direct PNG requests and failed unlocks. The total covers all current screenshots, including those hidden by a filter. Deleting or expiring an image removes its count. Only the owner sees the numbers. The counter stores no visitor IDs or IP addresses.
 - Anyone with an unprotected link can see that image. Use **Edit** to set a password before sharing. The password also protects the direct PNG.
 - Links last until you delete the image unless you set an expiration. **Settings → Cloud** sets the default for future uploads. Use the gallery to change individual links.
 - Uploads can be PNG, JPEG or WebP up to 20 MiB and 40 megapixels. The server stores a PNG and a thumbnail in SQLite. Point at a shared image to inspect colors and click to copy HEX.

@@ -448,10 +448,22 @@ dialog {
   min-width: 0;
   flex-wrap: wrap;
 }
-.meta-size {
-  font-family: var(--font-sans);
+.meta-size,
+.meta-views {
   font-variant-numeric: tabular-nums;
-  font-variant-numeric: tabular-nums;
+}
+.meta-views {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.meta-views svg {
+  width: 15px;
+  height: 15px;
+}
+#challenge {
+  margin-top: 20px;
+  min-height: 65px;
 }
 .meta .icon {
   width: 28px;
@@ -846,6 +858,19 @@ dialog.wide {
 .state.expired {
   color: var(--warn);
   background: var(--warn-bg);
+}
+.sessions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 28px;
+  border-top: 1px solid var(--line);
+  padding-top: 24px;
+}
+.sessions p {
+  font-size: 13px;
 }
 .keyNote {
   font-size: 12px;

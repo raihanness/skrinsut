@@ -72,6 +72,8 @@ For sensitive captures, enable **Ask for a password before each upload**. The li
 
 ![A self-hosted gallery with search, filters and screenshot previews](docs/gallery.png)
 
+- See how often each shared screenshot loads and the total across your gallery. Only the owner sees view counts.
+- Add [Cloudflare Turnstile](cloud/README.md#optional-cloudflare-turnstile) before owner sign-in or sign out all browsers from **Upload keys**.
 - Search by title, filter by uploader, or find links with passwords or expiry dates. You can also paste or drag images into the gallery.
 - Anyone with an unprotected link can see that image. Open **Edit** to set a password or change when the link expires. Hover over a shared image and click to copy a pixel's HEX value.
 - The **owner key** opens the gallery and its management tools. [Individual upload keys](cloud/README.md#invite-someone-to-upload) let others upload and share without browsing your gallery. Set storage limits, pause access or revoke a key whenever you need to.

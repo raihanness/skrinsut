@@ -54,6 +54,13 @@
           Upload counts include deleted screenshots. Storage only counts the PNGs and thumbnails still in your
           gallery.
         </p>
+        <div class="sessions">
+          <div>
+            <strong>Owner sessions</strong>
+            <p>End gallery access in every browser. Desktop uploads will keep working.</p>
+          </div>
+          <button id="logoutAll">Sign out all browsers</button>
+        </div>
       </section>
       <section id="signin" hidden>
         <form class="box login" id="access">
@@ -61,7 +68,7 @@
           <h1 id="loginTitle">Private gallery</h1>
           <p id="loginHelp">Enter your server owner key to manage screenshots</p>
           <label for="key" id="keyLabel">Owner key</label>
-          <input id="key" type="password" autocomplete="current-password" required />
+          <input id="key" type="password" autocomplete="off" maxlength="128" spellcheck="false" required />
           <button class="primary">Continue <i data-i="arrow"></i></button>
           <small id="hint">On your own PC, open Start Cloud or check cloud/data/owner.key</small>
         </form>

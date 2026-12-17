@@ -8,6 +8,7 @@ node_modules/
 # Local configuration, credentials and uploaded images
 .env
 .env.*
+turnstile.env
 !.env.example
 *.skrinsut
 cloud.ini

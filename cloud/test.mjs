@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -59,6 +59,8 @@ test('Self-hosted screenshot lifecycle', async (t) => {
     .toBuffer()
   const post = (buffer, headers = auth, expiry = 'day') =>
     request('/api/images?expiry=' + expiry, 'POST', { 'Content-Type': 'image/png', ...headers }, buffer)
+  for (const path of ['/owner.key', '/upload.key', '/data/owner.key', '/data/upload.key', '/.env', '/gallery.sqlite'])
+    assert.equal((await request(path)).status, 404)
   assert.equal((await request('/api/images')).status, 401)
   assert.equal((await request('/api/images', 'GET', auth)).status, 401)
   assert.equal((await post(png, { 'X-Skrinsut': '1' })).status, 401)
@@ -72,7 +74,13 @@ test('Self-hosted screenshot lifecycle', async (t) => {
   const access = () => ({ cookie: session })
   const list = () => request('/api/images', 'GET', access()).then(success)
   const config = await request('/api/connect', 'POST', { ...access(), 'X-Skrinsut': '1' })
+  assert.equal(config.headers.get('cache-control'), 'private, no-store')
+  assert.ok(!cloud.config.includes(admin))
+  assert.ok(cloud.config.includes(upload))
   assert.equal(await config.text(), cloud.config)
+  const visibleKeys = await (await request('/api/keys', 'GET', access())).text()
+  assert.ok(!visibleKeys.includes(upload) && !visibleKeys.includes(admin))
+  assert.equal((await request('/api/connect', 'POST', { ...access(), 'X-Skrinsut': '1', 'Sec-Fetch-Site': 'cross-site' })).status, 403)
   assert.equal((await request('/api/connect', 'POST', auth)).status, 401)
   const protectedPost = (password, headers = auth) =>
     request('/api/images/protected', 'POST',
@@ -86,7 +94,14 @@ test('Self-hosted screenshot lifecycle', async (t) => {
   assert.equal((await request('/api/view/' + locked.id)).status, 403)
   const initialGrant = cookie(await json('/api/unlock/' + locked.id, { password: 'test-password' }))
   assert.equal((await request(lockedPath, 'GET', { cookie: initialGrant })).status, 200)
+  const lockedView = '/api/view/' + locked.id
+  const lockedMeta = await success(await request(lockedView, 'GET', { cookie: initialGrant }))
+  assert.ok(lockedMeta.viewToken && !('views' in lockedMeta))
+  assert.equal((await json(lockedView, { token: lockedMeta.viewToken })).status, 403)
+  await success(await json(lockedView, { token: lockedMeta.viewToken }, initialGrant))
+  assert.equal((await list()).views, 1)
   await json('/api/images/' + locked.id, {}, session, 'DELETE')
+  assert.equal((await list()).views, 0)
   const saved = await success(await post(png))
   const path = '/api/images/' + saved.id,
     view = '/api/view/' + saved.id,
@@ -105,6 +120,21 @@ test('Self-hosted screenshot lifecycle', async (t) => {
   assert.equal((await request('/thumb/' + saved.id, 'GET', auth)).status, 401)
   assert.equal((await request(file)).headers.get('Cache-Control'), 'private, no-store')
   assert.equal((await request(path, 'DELETE', access())).status, 403)
+  for (const page of [file, file + '?download', view, '/s/' + saved.id]) {
+    assert.equal((await request(page, 'HEAD')).status, 200)
+    assert.equal((await request(page)).status, 200)
+  }
+  assert.equal((await list()).views, 0)
+  assert.ok(!('viewToken' in (await success(await request(view, 'GET', access())))))
+  const { viewToken } = await success(await request(view))
+  assert.ok(viewToken)
+  await success(await json(view, { token: viewToken }, session))
+  await success(await json(view, { token: 'bad' }))
+  assert.equal((await list()).views, 0)
+  await Promise.all([json(view, { token: viewToken }), json(view, { token: viewToken })])
+  assert.equal((await list()).views, 1)
+  assert.equal((await list()).images[0].views, 1)
+  const stale = await success(await request(view))
   const update = (data) => json(path, data, session, 'PATCH').then(success)
   await update({ title: 'Test capture', password: 'correct-horse', expiry: 'never' })
   assert.equal((await request(file + '?download', 'GET', auth)).status, 403)
@@ -115,6 +145,7 @@ test('Self-hosted screenshot lifecycle', async (t) => {
   )
   assert.equal((await request(file)).status, 403)
   assert.equal((await request(view)).status, 403)
+  assert.equal((await json(view, { token: stale.viewToken })).status, 403)
   assert.ok(!(await (await request('/s/' + saved.id)).text()).includes('og:image'))
   assert.equal((await json('/api/unlock/' + saved.id, { password: 'wrong' })).status, 403)
   const grant = cookie(await json('/api/unlock/' + saved.id, { password: 'correct-horse' }))
@@ -128,11 +159,13 @@ test('Self-hosted screenshot lifecycle', async (t) => {
   await start()
   session = cookie(await json('/api/login', { key: admin }))
   assert.equal((await list()).images[0].title, 'Test capture')
+  assert.equal((await list()).views, 1)
   const db = new DatabaseSync(join(dir, 'gallery.sqlite'))
   db.prepare('UPDATE shots SET expires=? WHERE id=?').run(Date.now() - 1, saved.id)
   db.close()
   for (const p of [file, view, '/s/' + saved.id]) assert.equal((await request(p)).status, 404)
   assert.equal((await list()).total, 0)
+  assert.equal((await list()).views, 0)
   const another = await success(await post(png))
   await success(await json('/api/images/' + another.id, {}, session, 'DELETE'))
   assert.equal((await request('/i/' + another.id + '.png')).status, 404)
@@ -168,6 +201,14 @@ test('Self-hosted screenshot lifecycle', async (t) => {
       assert.equal(pixel.toString('hex'), 'ff465c')
     })
   }
+  const second = cookie(await json('/api/login', { key: admin }))
+  assert.equal((await json('/api/logout-all', {})).status, 401)
+  assert.equal((await request('/api/logout-all', 'POST', auth)).status, 401)
+  await success(await json('/api/logout-all', {}, second))
+  assert.equal((await request('/api/images', 'GET', { cookie: second })).status, 401)
+  assert.equal((await request('/api/images', 'GET', access())).status, 401)
+  assert.ok((await post(png)).ok)
+  session = cookie(await json('/api/login', { key: admin }))
   await json('/api/logout', {}, session)
   assert.equal((await request('/api/images', 'GET', access())).status, 401)
   assert.equal((await request('/api/connect', 'POST', { ...access(), 'X-Skrinsut': '1' })).status, 401)
@@ -324,4 +365,104 @@ test('Individual upload keys, migration and owner-only management', async (t) =>
   for (const disabled of [newDesktop, upload, rotated, token])
     assert.equal((await post(disabled)).status, 401)
   assert.equal((await stats()).status, 'Revoked')
+})
+
+test('Turnstile gates owner sign-in only and never serves the secret', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'skrinsut-turnstile-'))
+  const siteKey = 'synthetic-site-key'
+  const secretKey = randomBytes(32).toString('hex')
+  const options = { dir, origin, admin, upload, siteKey, secretKey }
+  for (const override of [{ siteKey: '' }, { secretKey: '' }, { siteKey: '"bad"' }, { siteKey: secretKey }])
+    assert.throws(() => createCloud({ ...options, ...override }), /TURNSTILE/)
+  const envFile = join(dir, 'turnstile.env')
+  writeFileSync(envFile, 'TURNSTILE_SITE_KEY=' + siteKey)
+  assert.throws(() => createCloud({ dir, origin }), /turnstile.env/)
+  writeFileSync(envFile, 'TURNSTILE_SITE_KEY=' + siteKey + '\nTURNSTILE_SECRET_KEY=' + secretKey)
+  const { server, loginLink } = createCloud({ dir, origin, admin, upload })
+  t.after(async () => {
+    server.close()
+    await once(server, 'close')
+    rmSync(dir, { recursive: true, force: true })
+  })
+  server.listen(port, '127.0.0.1')
+  await once(server, 'listening')
+  const realFetch = globalThis.fetch
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.startsWith(origin + '/')) return realFetch(url, options)
+    calls.push({ url, options })
+    const token = options.body.get('response')
+    if (token === 'network') throw Error('unavailable')
+    if (token === 'error') return new Response('failure', { status: 500 })
+    return Response.json({
+      success: token !== 'invalid',
+      action: token === 'action' ? 'something_else' : 'owner_login',
+      hostname: token === 'host' ? 'unrelated.example' : '127.0.0.1',
+    })
+  })
+  assert.equal(loginLink, origin)
+  for (const path of ['/turnstile.env', '/data/turnstile.env'])
+    assert.equal((await request(path)).status, 404)
+  const gate = await request('/')
+  assert.match(gate.headers.get('content-security-policy'), /frame-src https:\/\/challenges.cloudflare.com/)
+  const html = await gate.text()
+  assert.ok(html.includes(siteKey) && !html.includes(secretKey))
+  assert.ok(!html.includes(admin) && !html.includes(upload))
+  assert.doesNotMatch(html, /type="password"/)
+  const verify = (token) => json('/api/challenge', { token })
+  const signIn = (ticket = '', key = admin) => json('/api/login', { key }, ticket)
+  assert.equal((await signIn()).status, 403)
+  for (const token of [null, '', 'a'.repeat(2049)]) assert.equal((await verify(token)).status, 403)
+  assert.equal(calls.length, 0)
+  for (const token of ['host', 'action', 'invalid']) assert.equal((await verify(token)).status, 403)
+  for (const token of ['network', 'error']) assert.equal((await verify(token)).status, 503)
+  const one = cookie(await verify('first'))
+  assert.equal((await signIn(one, 'incorrect')).status, 401)
+  assert.equal((await signIn(one)).status, 403)
+  const result = await verify('second')
+  assert.match(result.headers.get('set-cookie'), /HttpOnly; SameSite=Strict; Max-Age=120/)
+  const ticket = cookie(result)
+  const form = await request('/', 'GET', { cookie: ticket })
+  assert.doesNotMatch(form.headers.get('content-security-policy'), /cloudflare/)
+  assert.match(await form.text(), /type="password"/)
+  const session = cookie(await signIn(ticket))
+  assert.equal((await signIn(ticket)).status, 403)
+  assert.equal((await request('/api/keys', 'GET', { cookie: session })).status, 200)
+  for (const { url, options } of calls) {
+    assert.equal(url, 'https://challenges.cloudflare.com/turnstile/v0/siteverify')
+    assert.equal(options.method, 'POST')
+    assert.equal(options.redirect, 'error')
+    assert.deepEqual([...options.body.keys()].sort(), ['response', 'secret'])
+    assert.ok(options.body.get('secret') === secretKey)
+    assert.ok(!options.body.toString().includes(admin))
+  }
+  const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#abcd00' } }).png().toBuffer()
+  const shot = await success(await request('/api/images', 'POST', { ...auth, 'Content-Type': 'image/png' }, png))
+  const page = await request('/s/' + shot.id)
+  assert.doesNotMatch(page.headers.get('content-security-policy'), /cloudflare/)
+  assert.doesNotMatch(await page.text(), /challenge.js|owner-check/)
+  assert.equal((await request('/i/' + shot.id + '.png')).status, 200)
+})
+
+test('HTTPS gallery uses host-only secure owner sessions and has no local login link', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'skrinsut-https-'))
+  const publicURL = origin.replace('http:', 'https:')
+  const { server, loginLink } = createCloud({ dir, origin: publicURL, admin, upload })
+  t.after(async () => {
+    server.close()
+    await once(server, 'close')
+    rmSync(dir, { recursive: true, force: true })
+  })
+  // Simulate TLS terminated by the reverse proxy on the same host.
+  server.listen(port, '127.0.0.1')
+  await once(server, 'listening')
+  assert.equal(loginLink, publicURL)
+  const first = await json('/api/login', { key: admin })
+  const header = first.headers.get('set-cookie')
+  assert.match(header, /^__Host-skr_owner=/)
+  assert.match(header, /Path=\/; HttpOnly; SameSite=Strict; Max-Age=86400; Secure/)
+  assert.doesNotMatch(header, /Domain=/i)
+  const second = await json('/api/login', { key: admin }, cookie(first))
+  assert.equal((await request('/api/keys', 'GET', { cookie: cookie(first) })).status, 401)
+  assert.equal((await request('/api/keys', 'GET', { cookie: cookie(second) })).status, 200)
 })
