@@ -51,6 +51,16 @@ Run `npm ci --omit=dev` with Node.js 24 or later. Set `PUBLIC_URL` in the proces
 
 The desktop stores an upload-only key in `%LOCALAPPDATA%\Skrinsut\cloud.ini`. Treat both files as credentials. The client accepts HTTPS and local loopback HTTP. If an upload times out, check the gallery before retrying.
 
+## Invite someone to upload
+
+Sign in as the owner, open **Upload keys → Create key**, and give the key a name. Set a storage limit or expiration if you want. Download the settings and send `Cloud.skrinsut` privately. Your friend can import it from the tray menu and use **Ctrl+D** right away. Anyone with a copy can upload and get share links. Only the owner can browse the gallery, edit screenshots or delete them.
+
+Use **Manage** to see that key’s screenshots, change its limits or download the file again. **Disable** pauses uploads. **Regenerate** replaces the credential, so send the new file to its user. **Revoke** permanently retires the key. None of these actions remove existing screenshots or change their links.
+
+The counter tracks successful uploads. The storage limit counts the PNGs and thumbnails currently stored for that key. Expired or deleted screenshots free space. A key’s expiration stops new uploads. Link expiration is separate.
+
+Upgrading from v0.3 keeps your existing key as **My Desktop**. The gallery labels older images **Earlier uploads** and new browser uploads **Gallery**. Keep the database and both key files together when moving servers. Changing the owner key invalidates generated settings files. Avoid downgrading to v0.3 after disabling, rotating or revoking My Desktop because it accepts the original `upload.key`.
+
 ## Sharing and storage
 
 - Anyone with an unprotected link can see that image. Use **Edit** to set a password before sharing. The password also protects the direct PNG.

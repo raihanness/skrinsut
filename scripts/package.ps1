@@ -15,7 +15,7 @@ try {
         LICENSE "Start Cloud.cmd" docs/gallery.png cloud/README.md cloud/Dockerfile cloud/.dockerignore `
         cloud/.env.example cloud/compose.yaml cloud/compose.https.yaml cloud/compose.tunnel.yaml `
         cloud/Caddyfile cloud/deploy-tunnel.sh cloud/package.json cloud/package-lock.json `
-        cloud/server.mjs cloud/test.mjs cloud/web
+        cloud/server.mjs cloud/keys.mjs cloud/test.mjs cloud/web
     if ($LASTEXITCODE) { throw 'Could not package the server' }
     $sums = foreach ($name in @($desktop, $server)) {
         $hash = (Get-FileHash -LiteralPath "release\$name" -Algorithm SHA256).Hash.ToLowerInvariant()

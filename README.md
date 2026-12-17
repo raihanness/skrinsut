@@ -18,6 +18,8 @@ Extract the ZIP and run `Skrinsut.exe`. It stays in the system tray. If Windows 
 
 Skrinsut works offline. If you [run your own server](cloud/README.md), **Ctrl+D** uploads the edited selection and copies a link. Anyone with the link can view the image unless you set a password.
 
+Want to let a friend upload? Open **Upload keys** in your gallery and [make them a settings file](cloud/README.md#invite-someone-to-upload). You can set a storage limit and turn off their access later.
+
 ## Build
 
 On Windows, install stable Rust with the MSVC toolchain and the Visual Studio C++ build tools. Run `.\build.ps1 -Check` in PowerShell. The executable is written to `dist\Skrinsut.exe`.

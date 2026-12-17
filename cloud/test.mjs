@@ -121,17 +121,21 @@ test('Self-hosted screenshot lifecycle', async (t) => {
   assert.equal((await request('/i/' + another.id + '.png')).status, 404)
   if (process.env.TEST_DESKTOP === '1') {
     await t.test('Windows desktop to gallery', async () => {
+      const key = await success(await json('/api/keys', { name: 'Test desktop' }, session))
+      const settings = await json('/api/keys/' + key.id + '/config', {}, session)
+      assert.equal(settings.status, 200)
       const { stdout } = await promisify(execFile)(
         'cargo',
         ['test', '--locked', '--release', '--', '--include-ignored', '--test-threads=1'],
         {
           cwd: join(import.meta.dirname, '..'),
-          env: { ...process.env, SKRINSUT_TEST_SETTINGS: cloud.config },
+          env: { ...process.env, SKRINSUT_TEST_SETTINGS: await settings.text() },
           timeout: 180000,
         },
       )
       console.log(stdout)
       const item = (await list()).images[0]
+      assert.equal(item.uploader, key.id)
       assert.equal(item.w, 778)
       assert.equal(item.h, 360)
       const bytes = Buffer.from(await (await request('/i/' + item.id + '.png')).arrayBuffer())
@@ -146,4 +150,157 @@ test('Self-hosted screenshot lifecycle', async (t) => {
   await json('/api/logout', {}, session)
   assert.equal((await request('/api/images', 'GET', access())).status, 401)
   assert.equal((await request('/api/connect', 'POST', { ...access(), 'X-Skrinsut': '1' })).status, 401)
+})
+
+test('Individual upload keys, migration and owner-only management', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'skrinsut-keys-'))
+  const database = join(dir, 'gallery.sqlite')
+  const png = await sharp({ create: { width: 32, height: 20, channels: 3, background: '#33aacc' } })
+    .png()
+    .toBuffer()
+  // A gallery from v0.3 has no attribution information.
+  const old = new DatabaseSync(database)
+  old.exec(
+    'CREATE TABLE shots(id TEXT PRIMARY KEY,title TEXT,created INTEGER,expires INTEGER,pass TEXT,w INTEGER,h INTEGER,size INTEGER,png BLOB,thumb BLOB)',
+  )
+  old
+    .prepare('INSERT INTO shots VALUES(?,?,?,NULL,NULL,32,20,?,?,?)')
+    .run('a'.repeat(24), 'Before upgrade', Date.now(), png.length, png, png)
+  old.close()
+  let server, session
+  async function start() {
+    server = createCloud({ dir, origin, admin, upload }).server
+    server.listen(port, '127.0.0.1')
+    await once(server, 'listening')
+    session = cookie(await json('/api/login', { key: admin }))
+  }
+  async function stop() {
+    if (server?.listening) {
+      server.close()
+      await once(server, 'close')
+    }
+  }
+  t.after(async () => {
+    await stop()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  await start()
+  const read = (path) => request('/api/' + path, 'GET', { cookie: session }).then(success)
+  const edit = (path, data = {}, method = 'POST') => json('/api/' + path, data, session, method)
+  const config = async (id) => {
+    const r = await edit('keys/' + id + '/config')
+    assert.equal(r.status, 200)
+    assert.match(r.headers.get('content-disposition'), /Cloud\.skrinsut/)
+    const lines = (await r.text()).trim().split('\n')
+    assert.equal(lines[0], 'server=' + origin)
+    assert.equal(lines[2], 'expiry=never')
+    assert.ok(/^token=[\w-]{32,128}$/.test(lines[1]))
+    return lines[1].slice(6)
+  }
+  const post = (token) =>
+    request(
+      '/api/images',
+      'POST',
+      { 'Content-Type': 'image/png', 'X-Skrinsut': '1', Authorization: 'Bearer ' + token },
+      png,
+    )
+  assert.equal((await read('images?uploader=legacy')).count, 1)
+  assert.equal((await read('keys'))[0].name, 'My Desktop')
+  assert.ok((await config('desktop')) === upload)
+  assert.equal((await post(upload)).status, 201)
+  assert.equal((await read('images?uploader=desktop')).count, 1)
+  assert.equal(
+    (
+      await request(
+        '/api/images',
+        'POST',
+        { 'Content-Type': 'image/png', 'X-Skrinsut': '1', cookie: session },
+        png,
+      )
+    ).status,
+    201,
+  )
+  assert.equal((await read('images?uploader=web')).count, 1)
+  for (const data of [
+    { name: '' },
+    { name: 'test', quota: -2 },
+    { name: 'test', expires: 1 },
+    { name: 43 },
+    { name: 'test', disabled: 'true' },
+  ])
+    assert.equal((await edit('keys', data)).status, 400)
+  assert.equal((await request('/api/keys', 'POST', { cookie: session }, '{}')).status, 403)
+  const { id } = await success(await edit('keys', { name: 'Friend', expires: Date.now() + 60000 }))
+  const path = 'keys/' + id
+  const patch = (data) => edit(path, data, 'PATCH').then(success)
+  const stats = async () => (await read('keys')).find((k) => k.id === id)
+  assert.equal((await edit('keys', { name: 'friend' })).status, 409)
+  const token = await config(id)
+  const guest = { Authorization: 'Bearer ' + token, 'X-Skrinsut': '1' }
+  assert.equal((await json('/api/login', { key: token })).status, 401)
+  for (const [url, method] of [
+    ['keys', 'GET'],
+    ['keys', 'POST'],
+    [path, 'PATCH'],
+    [path, 'DELETE'],
+    [path + '/config', 'POST'],
+    [path + '/regenerate', 'POST'],
+    ['images', 'GET'],
+    ['connect', 'POST'],
+  ]) {
+    assert.equal((await request('/api/' + url, method, guest)).status, 401)
+  }
+  const shot = await success(await post(token))
+  const first = await stats()
+  assert.equal(first.uploads, 1)
+  assert.ok(first.lastUsed && first.used > 0 && !('nonce' in first) && !JSON.stringify(first).includes(token))
+  assert.equal((await read('images?uploader=' + id)).images[0].id, shot.id)
+  assert.equal((await read('images?uploader=' + id + '&filter=locked')).count, 0)
+  assert.equal((await request('/api/images/' + shot.id, 'DELETE', guest)).status, 401)
+  assert.ok(!('uploader' in (await success(await request('/api/view/' + shot.id)))))
+  await patch({ quota: first.used * 2, name: 'Friend 2' })
+  const statuses = await Promise.all([post(token), post(token)])
+  assert.deepEqual(statuses.map((r) => r.status).sort(), [201, 409])
+  assert.equal((await stats()).uploads, 2)
+  await success(await edit('images/' + shot.id, {}, 'DELETE'))
+  assert.equal((await stats()).used, first.used)
+  const another = await success(await post(token))
+  const db = new DatabaseSync(database)
+  db.prepare('UPDATE shots SET expires=? WHERE id=?').run(Date.now() - 1, another.id)
+  assert.equal((await post(token)).status, 201)
+  db.prepare('UPDATE upload_keys SET expires=? WHERE id=?').run(Date.now() - 1, id)
+  db.close()
+  assert.equal((await stats()).status, 'Expired')
+  assert.equal((await post(token)).status, 401)
+  await patch({ expires: null, quota: null, disabled: true })
+  assert.equal((await post(token)).status, 401)
+  assert.equal((await edit(path + '/config')).status, 409)
+  await patch({ disabled: false })
+  assert.equal((await post(token)).status, 201)
+  await success(await edit(path + '/regenerate'))
+  const rotated = await config(id)
+  assert.ok(rotated !== token)
+  assert.equal((await post(token)).status, 401)
+  const kept = await success(await post(rotated))
+  await stop()
+  await start()
+  assert.ok((await config(id)) === rotated)
+  assert.equal((await stats()).uploads, 6)
+  await success(await edit(path, {}, 'DELETE'))
+  assert.equal((await post(rotated)).status, 401)
+  assert.equal((await edit(path + '/regenerate')).status, 409)
+  assert.equal((await edit(path, { disabled: false }, 'PATCH')).status, 409)
+  assert.equal((await request('/i/' + kept.id + '.png')).status, 200)
+  assert.equal((await post(upload)).status, 201)
+  await success(await edit('keys/desktop/regenerate'))
+  assert.equal((await post(upload)).status, 401)
+  const newDesktop = await config('desktop')
+  assert.equal((await post(newDesktop)).status, 201)
+  await success(await edit('keys/desktop', {}, 'DELETE'))
+  await stop()
+  await start()
+  assert.equal((await edit('connect')).status, 409)
+  for (const disabled of [newDesktop, upload, rotated, token])
+    assert.equal((await post(disabled)).status, 401)
+  assert.equal((await stats()).status, 'Revoked')
 })

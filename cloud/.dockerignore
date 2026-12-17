@@ -4,3 +4,4 @@
 !web/
 !web/**
 !server.mjs
+!keys.mjs

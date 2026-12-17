@@ -1,5 +1,7 @@
 const $ = (id) => document.getElementById(id)
 const paths = {
+  key: 'M14 13a6 6 0 1 0-3-3l-8 8v4h4v-3h3v-3l4-3M17 7h.01',
+  plus: 'M5 12h14M12 5v14',
   desktop: 'M3 4h18v13H3zM12 17v4M8 21h8',
   exit: 'M10 4H4v16h6M9 12h12m-5-5 5 5-5 5',
   upload: 'M4 15v5h16v-5M12 16V3M6 9l6-6 6 6',
@@ -66,7 +68,7 @@ async function api(path, method = 'GET', data) {
     const info = await r.json().catch(() => ({}))
     throw Object.assign(new Error(info.error || 'Request failed. Try again.'), { status: r.status })
   }
-  return path === 'connect' ? r.blob() : r.json()
+  return path === 'connect' || path.endsWith('/config') ? r.blob() : r.json()
 }
 async function copy(text) {
   try {
@@ -99,6 +101,10 @@ modal.onclick = (e) => {
 }
 function login() {
   previous = ''
+  if (modal.open) modal.close()
+  $('keysPage').hidden = true
+  $('keyList').replaceChildren()
+  $('uploader').replaceChildren()
   $('signin').hidden = false
   $('library').hidden = $('tools').hidden = $('foot').hidden = true
   $('items').replaceChildren()
@@ -126,21 +132,38 @@ $('logout').onclick = guard(async () => {
   await api('logout', 'POST')
   location.replace('/')
 })
-$('connect').onclick = () => {
+$('connect').onclick = guard(async () => {
+  const active = (await api('keys')).filter(activeKey)
+  if (!active.length) {
+    await showKeys()
+    return toast('Create or enable an upload key first.')
+  }
   popup(
     '<div class="pad"><h2>Connect desktop</h2><p>Upload directly from the Skrinsut capture toolbar.</p><ol><li>Download your settings file below.</li><li>Right-click the Skrinsut tray icon. Choose <strong>Skrinsut Cloud → Import server settings</strong>.</li><li>Select the file and confirm the server address. Press <kbd>Ctrl+D</kbd> in a capture to upload.</li></ol><small>This file contains your private upload key. Delete the downloaded copy after importing.</small><div class="actions"><button class="primary" id="config">' +
       icon('download') +
       'Download settings</button></div></div>',
   )
-  $('config').onclick = guard(async () => {
-    const url = URL.createObjectURL(await api('connect', 'POST'))
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'Cloud.skrinsut'
-    a.click()
-    setTimeout(() => URL.revokeObjectURL(url), 5000)
-  })
+  const choice = document.createElement('select')
+  choice.id = 'connectionKey'
+  choice.append(new Option('Choose an upload key', ''), ...active.map((k) => new Option(k.name, k.id)))
+  choice.value = active.some((k) => k.id === 'desktop') ? 'desktop' : ''
+  const label = document.createElement('label')
+  label.htmlFor = choice.id
+  label.textContent = 'Upload key'
+  $('body').querySelector('ol').before(label, choice)
+  $('config').disabled = !choice.value
+  choice.onchange = () => ($('config').disabled = !choice.value)
+  $('config').onclick = guard(() => downloadKey('keys/' + choice.value + '/config'))
+})
+async function downloadKey(path) {
+  const url = URL.createObjectURL(await api(path, 'POST'))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'Cloud.skrinsut'
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 5000)
 }
+let names = new Map()
 function card(item) {
   const el = document.createElement('article')
   el.className = 'card'
@@ -163,19 +186,28 @@ async function load(more = false, background = false) {
   const n = ++serial
   const q = $('query').value.trim(),
     filter = $('filter').value
+  const uploader = $('uploader').value
   const offset = more ? $('items').childElementCount : 0
   let result
   try {
-    result = await api('images?' + new URLSearchParams({ q, filter, offset }))
+    result = await api('images?' + new URLSearchParams({ q, filter, uploader, offset }))
   } catch (e) {
     if (e.status === 401) return login()
     throw e
   }
   if (n !== serial) return
-  const snapshot = JSON.stringify([q, filter, result])
+  const snapshot = JSON.stringify([q, filter, uploader, result])
   if (background && (snapshot === previous || modal.open)) return
   previous = more ? '' : snapshot
   $('signin').hidden = true
+  $('keysPage').hidden = true
+  $('keysNav').hidden = false
+  names = new Map(result.uploaders.map((k) => [k.id, k.name]))
+  $('uploader').replaceChildren(
+    new Option('All uploaders', ''),
+    ...result.uploaders.map((k) => new Option(k.name, k.id)),
+  )
+  $('uploader').value = uploader
   $('library').hidden = $('tools').hidden = $('foot').hidden = false
   $('location').textContent = local ? 'Local server · Links work on this PC only' : location.host
   const { total, count, bytes, images } = result
@@ -184,7 +216,7 @@ async function load(more = false, background = false) {
   images.forEach((item) => $('items').append(card(item)))
   $('more').hidden = offset + images.length >= count
   $('empty').hidden = count > 0
-  const filtered = q || filter !== 'all'
+  const filtered = q || filter !== 'all' || uploader
   $('emptyTitle').textContent = filtered ? 'No screenshots found' : 'Drop your first screenshot here'
   $('emptyHelp').hidden = !!filtered
   $('browse').innerHTML = filtered ? 'Clear filters' : icon('folder') + 'Choose images'
@@ -192,6 +224,7 @@ async function load(more = false, background = false) {
     ? () => {
         $('query').value = ''
         $('filter').value = 'all'
+        $('uploader').value = ''
         guard(load)()
       }
     : choose
@@ -202,6 +235,7 @@ $('query').oninput = () => {
   searchTimer = setTimeout(guard(load), 180)
 }
 $('filter').onchange = guard(() => load())
+$('uploader').onchange = guard(() => load())
 for (const k of ['grid', 'list'])
   $(k).onclick = () => {
     $('items').classList.toggle('list', k === 'list')
@@ -248,6 +282,7 @@ function prepare(files) {
       }
       $('query').value = ''
       $('filter').value = 'all'
+      $('uploader').value = ''
       modal.close()
       await load()
       toast('Upload complete')
@@ -301,6 +336,7 @@ function viewer(item) {
     item.h +
     ' · ' +
     size(item.size) +
+    (!shared && names.has(item.uploader) ? ' · Uploaded by ' + names.get(item.uploader) : '') +
     (item.locked ? ' · Password protected' : '') +
     (item.expires ? ' · Expires ' + date(item.expires) : '')
   const photo = $('photo')
@@ -414,7 +450,190 @@ window.onfocus = () => {
 }
 // A desktop upload can finish just after the gallery regains focus.
 setInterval(() => {
+  if (!document.hidden && !modal.open && !$('keysPage').hidden) showKeys(true).catch(() => {})
   if (!document.hidden && !modal.open && !$('library').hidden && $('items').childElementCount <= 30) {
     load(false, true).catch(() => {})
   }
 }, 8000)
+
+// Owner-only upload keys. Names and dates are always rendered as text.
+const mib = 1024 * 1024
+const activeKey = (key) => key.status === 'Active'
+function keyRow(key) {
+  const row = document.createElement('div')
+  row.className = 'keyRow'
+  row.innerHTML = `<div><strong></strong><small></small></div>
+    <div class="total" data-label="Uploads"></div>
+    <div data-label="Storage"><span></span><progress hidden></progress></div>
+    <div class="last" data-label="Last used"></div>
+    <div><span class="state"></span></div>
+    <div class="row"><button class="icon saveKey" title="Download settings">${icon('download')}</button><button class="manage">Manage</button></div>`
+  const get = (selector) => row.querySelector(selector)
+  get('strong').textContent = key.name
+  get('small').textContent = key.revoked
+    ? 'Revoked ' + date(key.revoked)
+    : key.expires
+      ? (key.status === 'Expired' ? 'Expired ' : 'Expires ') + date(key.expires)
+      : 'No expiration'
+  get('.total').textContent = key.uploads.toLocaleString()
+  get('[data-label="Storage"] span').textContent =
+    size(key.used) + ' / ' + (key.quota ? size(key.quota) : 'Unlimited')
+  if (key.quota) {
+    const bar = get('progress')
+    bar.max = key.quota
+    bar.value = key.used
+    bar.hidden = false
+    bar.setAttribute('aria-label', 'Storage used by ' + key.name)
+  }
+  get('.last').textContent = key.lastUsed ? date(key.lastUsed) : 'Never'
+  const state = get('.state')
+  state.textContent = activeKey(key) && key.quota && key.used >= key.quota ? 'Full' : key.status
+  state.classList.add(state.textContent.toLowerCase())
+  const download = get('.saveKey')
+  download.hidden = !activeKey(key)
+  download.setAttribute('aria-label', 'Download settings for ' + key.name)
+  download.onclick = guard(() => downloadKey('keys/' + key.id + '/config'))
+  get('.manage').onclick = () => keyDialog(key)
+  get('.manage').setAttribute('aria-label', 'Manage ' + key.name)
+  return row
+}
+let keySnapshot = ''
+async function showKeys(background = false) {
+  clearTimeout(searchTimer)
+  const n = ++serial
+  let keys
+  try {
+    keys = await api('keys')
+  } catch (e) {
+    if (e.status === 401) return login()
+    throw e
+  }
+  if (n !== serial) return
+  const snapshot = JSON.stringify(keys)
+  if (background && (modal.open || keySnapshot === snapshot)) return
+  keySnapshot = snapshot
+  $('library').hidden = $('keysNav').hidden = true
+  $('keysPage').hidden = false
+  $('keyList').replaceChildren(...keys.map(keyRow))
+  return keys
+}
+$('keysNav').onclick = guard(() => showKeys())
+$('toGallery').onclick = guard(() => load())
+$('newKey').onclick = () => keyDialog()
+function localTime(ms) {
+  if (!ms) return ''
+  const d = new Date(ms)
+  return new Date(ms - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+}
+function keyDialog(key) {
+  const path = key ? 'keys/' + key.id : 'keys'
+  const canEdit = !key?.revoked
+  popup(`<form class="pad" id="keyForm">
+    <h2>${key ? 'Manage key' : 'Create upload key'}</h2>
+    <p id="keyHelp"></p>
+    <label for="keyName">Name</label>
+    <input id="keyName" maxlength="50" placeholder="Person or device" required>
+    <label for="keyQuota">Storage limit (MB)</label>
+    <input id="keyQuota" type="number" min="0.01" max="10000000" step="0.01" placeholder="Unlimited">
+    <label for="keyExpiry">Expires on · local time</label>
+    <input id="keyExpiry" type="datetime-local">
+    <small>Leave either limit blank to skip it. Existing links keep their own expiration dates.</small>
+    ${canEdit ? '<div class="actions"><button class="primary">' + (key ? 'Save changes' : 'Create key') + '</button></div>' : ''}
+    </form>
+    ${
+      key
+        ? `<div class="keyActions pad">
+      ${activeKey(key) ? '<button id="keyDownload">' + icon('download') + 'Download settings</button>' : ''}
+      <button id="byKey">View screenshots</button>
+      ${
+        canEdit
+          ? `<button id="toggleKey">${key.disabled ? 'Enable' : 'Disable'}</button>
+        <button id="rotateKey">Regenerate</button><button class="danger" id="revokeKey">Revoke</button>`
+          : ''
+      }
+    </div>`
+        : ''
+    }`)
+  $('keyHelp').textContent = key?.revoked
+    ? 'This key was permanently revoked.'
+    : key?.id === 'desktop'
+      ? 'This is the key used by Connect desktop.'
+      : 'Each settings file grants upload access only. Send it privately.'
+  $('keyName').value = key?.name || ''
+  $('keyQuota').value = key?.quota ? key.quota / mib : ''
+  $('keyExpiry').value = localTime(key?.expires)
+  if (!canEdit) for (const field of $('keyForm').querySelectorAll('input')) field.disabled = true
+  else $('keyName').focus()
+  async function apply(method, data, message, action = '', offerDownload = false) {
+    const buttons = modal.querySelectorAll('button:not(#close)')
+    for (const b of buttons) b.disabled = true
+    try {
+      const result = await api(path + action, method, data)
+      const updated = (await showKeys())?.find((k) => k.id === result.id)
+      if (!updated || !modal.open) return
+      if (offerDownload && activeKey(updated)) {
+        popup(
+          `<div class="pad"><h2>Settings ready</h2><p id="recipient"></p><p>Import the file from the tray menu under Skrinsut Cloud → Import server settings. Anyone with the file can upload.</p><div class="actions"><button class="primary" id="readyDownload">${icon('download')}Download settings</button><button id="done">Done</button></div></div>`,
+        )
+        $('recipient').textContent = 'Send Cloud.skrinsut privately to ' + updated.name + '.'
+        $('readyDownload').onclick = guard(() => downloadKey('keys/' + result.id + '/config'))
+        $('done').onclick = () => modal.close()
+      } else {
+        modal.close()
+        toast(message)
+      }
+    } finally {
+      for (const b of buttons) b.disabled = false
+    }
+  }
+  $('keyForm').onsubmit = guard(async (e) => {
+    e.preventDefault()
+    if (!canEdit) return
+    const expires = $('keyExpiry').value
+    await apply(
+      key ? 'PATCH' : 'POST',
+      {
+        name: $('keyName').value.trim(),
+        quota: $('keyQuota').value ? Math.round($('keyQuota').valueAsNumber * mib) : null,
+        expires:
+          expires === localTime(key?.expires)
+            ? (key?.expires ?? null)
+            : expires
+              ? new Date(expires).getTime()
+              : null,
+      },
+      'Key saved',
+      '',
+      !key,
+    )
+  })
+  if (!key) return
+  $('byKey').onclick = guard(async () => {
+    modal.close()
+    $('query').value = ''
+    $('filter').value = 'all'
+    $('uploader').replaceChildren(new Option(key.name, key.id))
+    await load()
+  })
+  if (!canEdit) return
+  if (activeKey(key)) $('keyDownload').onclick = guard(() => downloadKey(path + '/config'))
+  $('toggleKey').onclick = guard(() =>
+    apply('PATCH', { disabled: !key.disabled }, key.disabled ? 'Key enabled' : 'Key disabled'),
+  )
+  function confirmAction(revoke) {
+    const action = revoke ? 'Revoke' : 'Regenerate'
+    popup(`<div class="pad"><h2 id="confirmName"></h2>
+      <p>${revoke ? 'This permanently blocks uploads with this key. You cannot enable it again.' : 'The old settings file will stop working immediately. Import a new file on each device that uses this key.'} Existing screenshots and links will stay available.</p>
+      <div class="actions"><button id="cancelKey">Cancel</button><button class="danger" id="confirmKey">${action} key</button></div></div>`)
+    $('confirmName').textContent = action + ' “' + key.name + '”?'
+    $('cancelKey').onclick = () => keyDialog(key)
+    $('confirmKey').onclick = guard(() =>
+      revoke
+        ? apply('DELETE', null, 'Key revoked')
+        : apply('POST', null, 'Key regenerated', '/regenerate', true),
+    )
+    $('cancelKey').focus()
+  }
+  $('rotateKey').onclick = () => confirmAction(false)
+  $('revokeKey').onclick = () => confirmAction(true)
+}

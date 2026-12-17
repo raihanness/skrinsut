@@ -149,7 +149,7 @@ fn link(base: &str, body: &[u8]) -> Outcome<String> {
 }
 fn upload(settings: &Settings, bytes: &[u8]) -> Outcome<String> {
     unsafe {
-        let agent = wide("Skrinsut/0.3");
+        let agent = wide("Skrinsut/0.4");
         let policy = if settings.tls {
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
         } else {
@@ -221,6 +221,7 @@ fn upload(settings: &Settings, bytes: &[u8]) -> Outcome<String> {
             401 | 403 => {
                 return Err("Upload rejected. Import fresh server settings from your gallery.")
             }
+            409 => return Err("Upload storage limit reached. Contact the gallery owner."),
             413 | 422 => {
                 return Err("The image exceeds the server limits. Try a smaller selection.")
             }

@@ -16,6 +16,7 @@
           ><img width="32" height="32" src="/mark.svg" alt="" />Skrinsut <span>Cloud</span></a
         >
         <nav id="tools" hidden>
+          <button id="keysNav" class="bare"><i data-i="key"></i>Upload keys</button>
           <button id="connect" class="bare" title="Connect desktop">
             <i data-i="desktop"></i>Connect desktop</button
           ><span class="divider"></span
@@ -26,6 +27,27 @@
       </div>
     </header>
     <main class="wrap">
+      <section id="keysPage" hidden>
+        <button class="bare" id="toGallery">← Screenshots</button>
+        <div class="heading">
+          <div>
+            <h1>Upload keys</h1>
+            <p>Give each person a key to upload and share links. Only you can manage the gallery.</p>
+          </div>
+          <button id="newKey" class="primary"><i data-i="plus"></i>Create key</button>
+        </div>
+        <div class="keyTable">
+          <div class="keyRow keyHead" aria-hidden="true">
+            <span>Name</span><span>Uploads</span><span>Storage used</span><span>Last used</span
+            ><span>Status</span><span></span>
+          </div>
+          <div id="keyList"></div>
+        </div>
+        <p class="keyNote">
+          Upload counts include deleted screenshots. Storage only counts the PNGs and thumbnails still in your
+          gallery.
+        </p>
+      </section>
       <section id="signin" hidden>
         <form class="box login" id="access">
           <img src="/mark.svg" width="44" alt="" />
@@ -59,6 +81,9 @@
             <option value="all">All screenshots</option>
             <option value="locked">Password protected</option>
             <option value="expiring">Expiring</option>
+          </select>
+          <select aria-label="Uploaded by" id="uploader">
+            <option value="">All uploaders</option>
           </select>
           <div class="view">
             <button class="icon" id="grid" aria-label="Grid view" title="Grid view" aria-pressed="true">

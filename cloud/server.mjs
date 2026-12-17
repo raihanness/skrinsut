@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import sharp from 'sharp'
+import { uploadKeys } from './keys.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const secret = (n = 32) => randomBytes(n).toString('base64url')
@@ -84,12 +85,12 @@ export function createCloud({ dir, origin, admin, upload }) {
   const ownerKey = getKey(dir, 'owner', admin)
   const uploadKey = getKey(dir, 'upload', upload)
   if (ownerKey === uploadKey) throw Error('Owner and upload keys must differ.')
-  const config = 'server=' + origin + '\ntoken=' + uploadKey + '\nexpiry=never\n'
   const db = new DatabaseSync(join(dir, 'gallery.sqlite'))
   db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;')
   db.exec(
     'CREATE TABLE IF NOT EXISTS shots(id TEXT PRIMARY KEY,title TEXT,created INTEGER,expires INTEGER,pass TEXT,w INTEGER,h INTEGER,size INTEGER,png BLOB,thumb BLOB); CREATE INDEX IF NOT EXISTS recent ON shots(created DESC); CREATE INDEX IF NOT EXISTS expiry ON shots(expires);',
   )
+  const keys = uploadKeys(db, ownerKey, uploadKey, origin, fail)
   const fields = 'id,title,created,expires,w,h,size,pass IS NOT NULL AS locked'
   const purge = () => db.prepare('DELETE FROM shots WHERE expires IS NOT NULL AND expires<=?').run(Date.now())
   purge()
@@ -152,7 +153,7 @@ export function createCloud({ dir, origin, admin, upload }) {
       const cookies = Object.fromEntries((req.headers.cookie || '').split(/;\s*/).map((s) => s.split('=')))
       const sid = cookies.skr_owner
       const owner = sessions.get(sid) > Date.now()
-      const bearer = safe(req.headers.authorization || '', 'Bearer ' + uploadKey)
+      const bearer = keys.authenticate(req.headers.authorization)
       if (
         !read &&
         ((req.headers.origin && req.headers.origin !== origin) ||
@@ -188,8 +189,20 @@ export function createCloud({ dir, origin, admin, upload }) {
         cookie('skr_owner', '', 0)
         return ok({ ok: true })
       }
-      if (path === '/api/connect' && method === 'POST') {
-        if (!owner) fail(401, 'Sign in to connect a desktop.')
+      const keyRoute = path.match(/^\/api\/keys(?:\/([\w-]+)(?:\/(config|regenerate))?)?$/)
+      if (keyRoute || path === '/api/connect') {
+        if (!owner) fail(401, 'Sign in to manage desktop access.')
+        const [, id, action] = keyRoute || [null, 'desktop', 'config']
+        if (read && !id) {
+          purge()
+          return ok(keys.list())
+        }
+        if (!action && ((!id && method === 'POST') || (id && method === 'PATCH')))
+          return ok(keys.save(id, await json(req)))
+        if (id && !action && method === 'DELETE') return ok(keys.change(id, 'revoke'))
+        if (action === 'regenerate' && method === 'POST') return ok(keys.change(id, action))
+        if (action !== 'config' || method !== 'POST') fail(405, 'Method not allowed.')
+        const config = keys.config(id)
         res.setHeader('Content-Disposition', 'attachment; filename="Cloud.skrinsut"')
         return send(200, config, 'text/plain')
       }
@@ -229,16 +242,10 @@ export function createCloud({ dir, origin, admin, upload }) {
           const name = title(
             q.get('title') || 'Screenshot ' + new Date(created).toISOString().slice(0, 16).replace('T', ' '),
           )
-          db.prepare('INSERT INTO shots VALUES(?,?,?,?,NULL,?,?,?,?,?)').run(
-            id,
-            name,
-            created,
-            expires,
-            info.width,
-            info.height,
-            png.length,
-            png,
-            thumb,
+          keys.store(req.headers.authorization, bearer || 'web', id, png.length + thumb.length, () =>
+            db
+              .prepare('INSERT INTO shots VALUES(?,?,?,?,NULL,?,?,?,?,?)')
+              .run(id, name, created, expires, info.width, info.height, png.length, png, thumb),
           )
           if (req.headers.accept === 'text/plain') return send(201, id, 'text/plain')
           return send(201, { id, url: origin + '/s/' + id, direct: origin + '/i/' + id + '.png', expires })
@@ -253,14 +260,25 @@ export function createCloud({ dir, origin, admin, upload }) {
         const filter = { locked: ' AND pass IS NOT NULL', expiring: ' AND expires IS NOT NULL' }[
           q.get('filter')
         ]
-        const where = ' WHERE instr(lower(title),lower(?))>0' + (typeof filter === 'string' ? filter : '')
+        const uploader = q.get('uploader')
+        const where =
+          ' FROM shots LEFT JOIN shot_uploads ON shot=id WHERE instr(lower(title),lower(?))>0' +
+          (typeof filter === 'string' ? filter : '') +
+          (uploader ? " AND coalesce(uploader,'legacy')=?" : '')
         const search = (q.get('q') || '').slice(0, 100)
+        const args = uploader ? [search, uploader] : [search]
         const stats = db.prepare('SELECT count(*) total,coalesce(sum(size),0) bytes FROM shots').get()
-        const { count } = db.prepare('SELECT count(*) count FROM shots' + where).get(search)
+        const { count } = db.prepare('SELECT count(*) count' + where).get(...args)
         const images = db
-          .prepare('SELECT ' + fields + ' FROM shots' + where + ' ORDER BY created DESC,id LIMIT 30 OFFSET ?')
-          .all(search, offset)
-        return ok({ ...stats, count, images })
+          .prepare(
+            'SELECT ' +
+              fields +
+              ",coalesce(uploader,'legacy') AS uploader" +
+              where +
+              ' ORDER BY created DESC,id LIMIT 30 OFFSET ?',
+          )
+          .all(...args, offset)
+        return ok({ ...stats, count, images, uploaders: keys.uploaders() })
       }
       const match = path.match(
         /^\/(s|i|thumb|api\/images|api\/view|api\/unlock)\/([A-Za-z0-9_-]{24})(\.png)?$/,
@@ -353,7 +371,13 @@ export function createCloud({ dir, origin, admin, upload }) {
     clearInterval(timer)
     db.close()
   })
-  return { server, config, loginLink: origin + '/#login=' + oneTime }
+  return {
+    server,
+    get config() {
+      return keys.config('desktop', true)
+    },
+    loginLink: origin + '/#login=' + oneTime,
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -376,7 +400,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   server.listen(port, local ? '127.0.0.1' : process.env.HOST || '127.0.0.1', () => {
     console.log('Skrinsut Cloud   ' + origin + '\nData directory   ' + dir + '\nStop with Ctrl+C.')
     if (local) {
-      if (process.env.LOCALAPPDATA) {
+      if (config && process.env.LOCALAPPDATA) {
         const folder = join(process.env.LOCALAPPDATA, 'Skrinsut')
         mkdirSync(folder, { recursive: true })
         const file = join(folder, 'cloud.ini')
