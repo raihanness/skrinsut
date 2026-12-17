@@ -47,7 +47,7 @@ fn render_and_export() {
     let out = Surface::new(960, 540).unwrap();
     let render = |editor: &Editor, name: &str, menu| {
         out.copy(&src, editor.bounds, pt(0, 0));
-        Canvas::new(&out).unwrap().fill(editor.bounds, 0x8309101d);
+        Canvas::new(&out).unwrap().fill(editor.bounds, 0x8c09090b);
         if let Some(c) = editor.crop {
             out.copy(&src, c, pt(c.x, c.y));
             assert!(out.compose(editor, pt(0, 0), true));

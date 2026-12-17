@@ -7,8 +7,15 @@
 3. Choose a tool and draw. For text, click inside the selection, type, then press **Enter**. Hover over toolbar buttons for shortcuts.
 4. Press **Ctrl+C** to copy or **Ctrl+S** to choose a PNG filename. **Esc** exits the current edit or capture. Right-click anywhere on the overlay to cancel immediately.
 
-Skrinsut stays in the notification area after a capture. Left-click its mint viewfinder icon for another capture. Right-click for the current shortcut, **Start at sign-in** or **Exit Skrinsut**. The icon may be under the taskbar's hidden icons arrow. Start at sign-in is off by default. Launch with `--tray` for a quiet start.
+Skrinsut stays in the notification area after a capture. Look for the white **S** between two capture corners, sometimes under the taskbar's hidden icons arrow. Left-click for another capture. Right-click to change your shortcut, start at sign-in or exit. Start at sign-in is off by default. Launch with `--tray` for a quiet start.
 
+## Change the capture shortcut
+
+Right-click the tray icon and choose **Change capture shortcut...**. Press a key like **F8** or a combination like **Ctrl+Shift+K**, then click **Save** or press **Enter**. Press **Esc** to cancel. To go back, click **Use Print Screen** and save.
+
+![The shortcut recorder showing Ctrl, Shift and K before saving](shortcut.png)
+
+This shortcut works across apps, so a letter by itself can interrupt typing. If Windows rejects the shortcut, your current one stays active. The other global shortcuts are independent.
 
 ## Color picker
 
@@ -48,7 +55,7 @@ Click a pin to focus it for keyboard controls. To dismiss all pins at once, righ
 
 | Keys | Action |
 | --- | --- |
-| Print Screen | Start a region capture |
+| Print Screen (default) | Start a region capture |
 | Shift + Print Screen | Select the whole virtual desktop |
 | Alt + Print Screen | Select the foreground window's bounds on the frozen desktop |
 | Ctrl+A | Select all displays while capturing |
@@ -65,7 +72,7 @@ Click a pin to focus it for keyboard controls. To dismiss all pins at once, righ
 | Ctrl+C, Ctrl+S | Copy image, save PNG |
 | Ctrl+D | Upload the selection to [your own server](../cloud/README.md) and copy the link |
 
-If Windows or another app has reserved Print Screen, check **Region shortcut** in the tray menu. Skrinsut tries Ctrl+Shift+F12, Ctrl+Alt+S and Ctrl+Shift+4 in order if the preferred key is unavailable. The other global shortcuts depend on availability. Skrinsut leaves Windows' own shortcut settings alone.
+If another app has taken your saved shortcut at startup, Skrinsut tries Print Screen, Ctrl+Shift+F12, Ctrl+Alt+S and Ctrl+Shift+4. The tray menu shows the active shortcut.
 
 ## Local data and limits
 

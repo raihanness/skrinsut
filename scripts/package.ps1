@@ -12,7 +12,7 @@ try {
 
     # Never include a local .env, the database, or server credentials.
     git archive --format=tar.gz --prefix=skrinsut/ --output="release/$server" HEAD -- `
-        LICENSE "Start Cloud.cmd" docs/gallery.png cloud/README.md cloud/Dockerfile cloud/.dockerignore `
+        LICENSE "Start Cloud.cmd" docs/gallery.png docs/keys.png cloud/README.md cloud/Dockerfile cloud/.dockerignore `
         cloud/.env.example cloud/compose.yaml cloud/compose.https.yaml cloud/compose.tunnel.yaml `
         cloud/Caddyfile cloud/deploy-tunnel.sh cloud/package.json cloud/package-lock.json `
         cloud/server.mjs cloud/keys.mjs cloud/test.mjs cloud/web

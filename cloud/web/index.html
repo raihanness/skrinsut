@@ -12,15 +12,18 @@
   <body>
     <header>
       <div class="wrap nav">
-        <a class="brand" href="/"
-          ><img width="32" height="32" src="/mark.svg" alt="" />Skrinsut <span>Cloud</span></a
-        >
+        <a class="brand" href="/">
+          <img width="28" height="28" src="/mark.svg" alt="" />
+          <span>Skrinsut</span>
+          <span class="brand-sub">Cloud</span>
+        </a>
         <nav id="tools" hidden>
           <button id="keysNav" class="bare"><i data-i="key"></i>Upload keys</button>
           <button id="connect" class="bare" title="Connect desktop">
-            <i data-i="desktop"></i>Connect desktop</button
-          ><span class="divider"></span
-          ><button class="icon bare" aria-label="Sign out" title="Sign out" id="logout">
+            <i data-i="desktop"></i>Connect desktop
+          </button>
+          <span class="divider"></span>
+          <button class="icon bare" aria-label="Sign out" title="Sign out" id="logout">
             <i data-i="exit"></i>
           </button>
         </nav>
@@ -28,7 +31,7 @@
     </header>
     <main class="wrap">
       <section id="keysPage" hidden>
-        <button class="bare" id="toGallery">← Screenshots</button>
+        <button class="bare" id="toGallery"><i data-i="back"></i>Screenshots</button>
         <div class="heading">
           <div>
             <h1>Upload keys</h1>
@@ -38,8 +41,12 @@
         </div>
         <div class="keyTable">
           <div class="keyRow keyHead" aria-hidden="true">
-            <span>Name</span><span>Uploads</span><span>Storage used</span><span>Last used</span
-            ><span>Status</span><span></span>
+            <span>Name</span>
+            <span>Uploads</span>
+            <span>Storage used</span>
+            <span>Last used</span>
+            <span>Status</span>
+            <span></span>
           </div>
           <div id="keyList"></div>
         </div>
@@ -50,13 +57,13 @@
       </section>
       <section id="signin" hidden>
         <form class="box login" id="access">
-          <img src="/mark.svg" width="44" alt="" />
-          <h1 id="loginTitle">Your private gallery</h1>
-          <p id="loginHelp">Enter your server’s owner key to manage screenshots.</p>
-          <label for="key" id="keyLabel">Owner key</label
-          ><input id="key" type="password" autocomplete="current-password" required />
+          <img src="/mark.svg" width="36" height="36" alt="" />
+          <h1 id="loginTitle">Private gallery</h1>
+          <p id="loginHelp">Enter your server owner key to manage screenshots</p>
+          <label for="key" id="keyLabel">Owner key</label>
+          <input id="key" type="password" autocomplete="current-password" required />
           <button class="primary">Continue <i data-i="arrow"></i></button>
-          <small id="hint">On your own PC, open Start Cloud or find the key in cloud/data/owner.key.</small>
+          <small id="hint">On your own PC, open Start Cloud or check cloud/data/owner.key</small>
         </form>
       </section>
       <section id="library" hidden>
@@ -68,15 +75,16 @@
           <button class="primary" id="upload"><i data-i="upload"></i>Upload</button>
         </div>
         <div class="controls">
-          <label class="search"
-            ><i data-i="search"></i
-            ><input
+          <label class="search">
+            <i data-i="search"></i>
+            <input
               type="search"
               id="query"
-              placeholder="Search screenshots"
+              placeholder="Search"
               aria-label="Search screenshots"
               maxlength="100"
-          /></label>
+            />
+          </label>
           <select aria-label="Filter screenshots" id="filter">
             <option value="all">All screenshots</option>
             <option value="locked">Password protected</option>
@@ -87,67 +95,29 @@
           </select>
           <div class="view">
             <button class="icon" id="grid" aria-label="Grid view" title="Grid view" aria-pressed="true">
-              <i data-i="grid"></i></button
-            ><button class="icon" id="list" title="List view" aria-label="List view" aria-pressed="false">
+              <i data-i="grid"></i>
+            </button>
+            <button class="icon" id="list" title="List view" aria-label="List view" aria-pressed="false">
               <i data-i="list"></i>
             </button>
           </div>
         </div>
         <div id="items"></div>
         <div class="empty" id="empty" hidden>
-          <svg class="art" viewBox="0 0 224 140" fill="none" aria-hidden="true">
-            <defs>
-              <linearGradient id="sky" x2="0" y2="1">
-                <stop stop-color="#395763" />
-                <stop offset="1" stop-color="#162637" />
-              </linearGradient>
-              <linearGradient id="hill" x2=".8" y2=".6">
-                <stop stop-color="#59e2b7" />
-                <stop offset="1" stop-color="#1c6a65" />
-              </linearGradient>
-            </defs>
-            <g stroke="#364558" stroke-width="1.5">
-              <rect
-                x="65"
-                y="23"
-                width="114"
-                height="83"
-                rx="10"
-                fill="#171f2b"
-                transform="rotate(13 122 64)"
-              />
-              <rect
-                x="43"
-                y="22"
-                width="114"
-                height="83"
-                rx="10"
-                fill="#242e40"
-                transform="rotate(-14 100 63)"
-              />
-              <rect x="54" y="25" width="116" height="90" rx="10" fill="#19212d" stroke="#607084" />
-            </g>
-            <rect x="61" y="32" width="102" height="76" rx="5" fill="url(#sky)" />
-            <circle cx="132" cy="53" r="9" fill="#ffe0a2" />
-            <path d="M61 83 89 54 135 105H62Z" fill="#408984" />
+          <svg class="art" viewBox="0 0 48 48" fill="none" aria-hidden="true">
             <path
-              d="M61 92 85 71 113 87 142 64 163 85V103Q163 108 158 108H66Q61 108 61 103Z"
-              fill="url(#hill)"
+              d="M14 20v-6h6m8 0h6v6m0 8v6h-6m-8 0h-6v-6"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
             />
-            <path
-              d="M61 95 88 87 115 95 152 85 163 88V103Q163 108 158 108H66Q61 108 61 103Z"
-              fill="#103f42"
-            />
-            <g stroke="#82f8d6" stroke-width="2.5" stroke-linecap="round">
-              <path d="M185 22v14m-7-7h14M26 85v8m-4-4h8" />
-            </g>
-            <circle cx="162" cy="102" r="20" fill="#64efc5" stroke="#141a24" stroke-width="4" />
-            <path d="M154 102h16m-8-8v16" stroke="#15282a" stroke-width="2.8" stroke-linecap="round" />
+            <circle cx="24" cy="24" r="2.25" fill="currentColor" />
           </svg>
-          <h2 id="emptyTitle">Drop your first screenshot here</h2>
+          <h2 id="emptyTitle">Drop your first screenshot</h2>
           <p id="emptyHelp">
-            Drag in an image, paste with <kbd>Ctrl</kbd> + <kbd>V</kbd>, or upload from Skrinsut with
-            <kbd>Ctrl</kbd> + <kbd>D</kbd>.
+            Drag an image here, paste with <kbd>Ctrl</kbd> <kbd>V</kbd>, or upload from desktop with
+            <kbd>Ctrl</kbd> <kbd>D</kbd>
           </p>
           <button id="browse"><i data-i="folder"></i>Choose images</button>
         </div>
@@ -156,11 +126,12 @@
       <section id="shared" hidden></section>
       <section class="box login" id="missing" hidden>
         <h1>Link unavailable</h1>
-        <p>This screenshot has expired or was deleted.</p>
+        <p>This screenshot has expired or was deleted</p>
       </section>
     </main>
     <footer class="wrap" id="foot" hidden>
-      <span><i data-i="lock"></i>Private gallery</span><span id="location"></span>
+      <span><i data-i="lock"></i>Private gallery</span>
+      <span id="location"></span>
     </footer>
     <dialog id="modal">
       <button class="icon close" aria-label="Close" id="close"><i data-i="close"></i></button>

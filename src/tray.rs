@@ -1,4 +1,8 @@
-use crate::{session::pointer, wide};
+use crate::{
+    session::pointer,
+    shortcut::{self, Shortcut, FALLBACKS},
+    wide,
+};
 use std::{
     cell::Cell,
     mem::size_of,
@@ -13,16 +17,11 @@ use windows_sys::Win32::{
 pub const TRAY: u32 = WM_APP + 1;
 pub const BEGIN: u32 = WM_APP + 2;
 pub const EXIT: u32 = WM_APP + 3;
-const KEYS: [(&str, u32, u16); 4] = [
-    ("Print Screen", 0, VK_SNAPSHOT),
-    ("Ctrl + Shift + F12", MOD_CONTROL | MOD_SHIFT, VK_F12),
-    ("Ctrl + Alt + S", MOD_CONTROL | MOD_ALT, VK_S),
-    ("Ctrl + Shift + 4", MOD_CONTROL | MOD_SHIFT, VK_4),
-];
 const CONFIG: &str = r"Software\Skrinsut";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 thread_local! {
- static KEY:Cell<usize>=const{Cell::new(KEYS.len())};
+ static KEY:Cell<Option<Shortcut>>=const{Cell::new(None)};
+ static REGION_ID:Cell<i32>=const{Cell::new(1)};
  static FULL:Cell<bool>=const{Cell::new(false)};
  static WINDOW:Cell<bool>=const{Cell::new(false)};
  static PICKER:Cell<bool>=const{Cell::new(false)};
@@ -81,8 +80,10 @@ pub fn notify(hwnd: HWND, op: u32) -> bool {
             hIcon: icon(),
             ..Default::default()
         };
-        let label = KEYS.get(KEY.get()).map_or("Click to capture", |k| k.0);
-        let tip = wide(&format!("Skrinsut  ·  {label}"));
+        let label = KEY
+            .get()
+            .map_or_else(|| "Click to capture".into(), Shortcut::label);
+        let tip = wide(&format!("Skrinsut ({label})"));
         data.szTip[..tip.len()].copy_from_slice(&tip);
         Shell_NotifyIconW(op, &data) != 0
     }
@@ -105,27 +106,62 @@ pub fn notice(hwnd: HWND, msg: &str) {
         Shell_NotifyIconW(NIM_MODIFY, &data);
     }
 }
-fn bind(hwnd: HWND, i: usize) -> bool {
-    unsafe {
-        let (_, mods, key) = KEYS[i];
-        if RegisterHotKey(hwnd, 1, mods | MOD_NOREPEAT, key.into()) != 0 {
-            KEY.set(i);
-            true
-        } else {
-            false
-        }
+pub fn hotkey_mode(id: usize) -> Option<usize> {
+    match id {
+        2..=4 => Some(id),
+        _ if id == REGION_ID.get() as usize && KEY.get().is_some() => Some(1),
+        _ => None,
     }
 }
+fn register(hwnd: HWND, id: i32, key: Shortcut) -> bool {
+    unsafe { RegisterHotKey(hwnd, id, key.modifiers | MOD_NOREPEAT, key.key.into()) != 0 }
+}
+// Keep the current binding live until Windows accepts the new one and the
+// registry write succeeds. Use distinct IDs so cleanup never removes both.
+pub fn change_shortcut(hwnd: HWND, key: Shortcut) -> Result<(), &'static str> {
+    replace(hwnd, key, || write(CONFIG, "Shortcut", &key.encode()))?;
+    notify(hwnd, NIM_MODIFY);
+    Ok(())
+}
+fn replace(hwnd: HWND, key: Shortcut, persist: impl FnOnce() -> bool) -> Result<(), &'static str> {
+    let old = REGION_ID.get();
+    let next = if old == 1 { 5 } else { 1 };
+    let changed = KEY.get() != Some(key);
+    if changed && !register(hwnd, next, key) {
+        return Err("Shortcut unavailable. Try a different combination.");
+    }
+    if !persist() {
+        if changed {
+            unsafe {
+                UnregisterHotKey(hwnd, next);
+            }
+        }
+        return Err("Could not save the shortcut. Your old setting is unchanged.");
+    }
+    if changed {
+        if KEY.get().is_some() {
+            unsafe {
+                UnregisterHotKey(hwnd, old);
+            }
+        }
+        REGION_ID.set(next);
+        KEY.set(Some(key));
+    }
+    Ok(())
+}
 pub fn init(hwnd: HWND) {
-    let preferred = read(CONFIG, "Shortcut").parse().unwrap_or(0usize);
-    let _ = std::iter::once(preferred)
-        .chain(0..KEYS.len())
-        .any(|i| i < KEYS.len() && bind(hwnd, i));
+    let preferred = Shortcut::parse(&read(CONFIG, "Shortcut"));
     unsafe {
         FULL.set(RegisterHotKey(hwnd, 2, MOD_SHIFT | MOD_NOREPEAT, VK_SNAPSHOT.into()) != 0);
         WINDOW.set(RegisterHotKey(hwnd, 3, MOD_ALT | MOD_NOREPEAT, VK_SNAPSHOT.into()) != 0);
         PICKER.set(RegisterHotKey(hwnd, 4, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_I.into()) != 0);
     }
+    KEY.set(
+        preferred
+            .into_iter()
+            .chain(FALLBACKS)
+            .find(|&key| register(hwnd, REGION_ID.get(), key)),
+    );
     if !notify(hwnd, NIM_ADD) {
         crate::error(
             hwnd,
@@ -135,7 +171,7 @@ pub fn init(hwnd: HWND) {
 }
 pub fn close(hwnd: HWND) {
     unsafe {
-        for id in 1..=4 {
+        for id in [REGION_ID.get(), 2, 3, 4] {
             UnregisterHotKey(hwnd, id);
         }
         notify(hwnd, NIM_DELETE);
@@ -144,17 +180,11 @@ pub fn close(hwnd: HWND) {
 pub fn menu(hwnd: HWND) {
     unsafe {
         let m = CreatePopupMenu();
-        let sub = CreatePopupMenu();
         let check = |on: bool| if on { MF_CHECKED } else { 0 };
-        for (i, key) in KEYS.iter().enumerate() {
-            AppendMenuW(
-                sub,
-                MF_STRING | check(KEY.get() == i),
-                i + 10,
-                wide(key.0).as_ptr(),
-            );
-        }
-        let hotkey = KEYS.get(KEY.get()).map_or("Tray only", |k| k.0);
+        let hotkey = KEY
+            .get()
+            .map_or_else(|| "Tray only".into(), Shortcut::label)
+            .replace('&', "&&");
         AppendMenuW(
             m,
             MF_STRING,
@@ -218,7 +248,12 @@ pub fn menu(hwnd: HWND) {
                 wide(&format!("Close all pins ({})", crate::pin::count())).as_ptr(),
             );
         }
-        AppendMenuW(m, MF_POPUP, sub as usize, wide("Region shortcut").as_ptr());
+        AppendMenuW(
+            m,
+            MF_STRING,
+            10,
+            wide("Change capture shortcut...").as_ptr(),
+        );
         let cloud = CreatePopupMenu();
         AppendMenuW(cloud, MF_STRING, 30, wide("Open gallery").as_ptr());
         AppendMenuW(
@@ -237,7 +272,7 @@ pub fn menu(hwnd: HWND) {
             cloud,
             MF_STRING,
             32,
-            wide("Import server settings…").as_ptr(),
+            wide("Import server settings...").as_ptr(),
         );
         let ttl = crate::cloud::lifetime();
         for (i, (expiry, label)) in crate::cloud::OPTIONS.iter().enumerate() {
@@ -306,33 +341,61 @@ pub fn menu(hwnd: HWND) {
             5 => {
                 PostMessageW(hwnd, EXIT, 0, 0);
             }
-            10..=13 => {
-                let old = KEY.get();
-                let new = result as usize - 10;
-                if old == new {
-                    return;
-                }
-                UnregisterHotKey(hwnd, 1);
-                KEY.set(KEYS.len());
-                if bind(hwnd, new) {
-                    if !write(CONFIG, "Shortcut", &new.to_string()) {
-                        crate::error(
-                            hwnd,
-                            "This shortcut will apply until exit. Could not save your preference.",
-                        )
-                    }
-                } else {
-                    if old < KEYS.len() {
-                        bind(hwnd, old);
-                    }
-                    crate::error(
-                        hwnd,
-                        "That shortcut is in use. Choose another one in the tray menu.",
-                    )
-                }
-                notify(hwnd, NIM_MODIFY);
-            }
+            10 => shortcut::open(hwnd, KEY.get(), Shortcut::parse(&read(CONFIG, "Shortcut"))),
             _ => (),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "Temporarily registers two global test hotkeys."]
+    fn switch_and_reject_conflicts() {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!hwnd.is_null());
+            let a = Shortcut {
+                modifiers: MOD_CONTROL | MOD_SHIFT | MOD_ALT,
+                key: VK_F22,
+            };
+            let b = Shortcut { key: VK_F23, ..a };
+            assert!(register(hwnd, 1, a));
+            KEY.set(Some(a));
+            assert!(register(hwnd, 2, b));
+            assert!(replace(hwnd, b, || panic!("Busy hotkey must not be saved")).is_err());
+            assert_eq!(KEY.get(), Some(a));
+            assert_ne!(UnregisterHotKey(hwnd, 2), 0);
+            assert!(replace(hwnd, b, || false).is_err());
+            assert!(!register(hwnd, 3, a));
+            assert!(replace(hwnd, b, || true).is_ok());
+            assert_eq!(KEY.get(), Some(b));
+            assert_eq!(hotkey_mode(5), Some(1));
+            assert_eq!(hotkey_mode(1), None);
+            assert!(replace(hwnd, a, || true).is_ok());
+            assert_eq!(hotkey_mode(1), Some(1));
+            assert_eq!(hotkey_mode(5), None);
+            assert_eq!(hotkey_mode(2), Some(2));
+            assert_eq!(hotkey_mode(3), Some(3));
+            assert_eq!(hotkey_mode(4), Some(4));
+            assert_ne!(UnregisterHotKey(hwnd, 1), 0);
+            KEY.set(None);
+            DestroyWindow(hwnd);
         }
     }
 }

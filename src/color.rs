@@ -159,17 +159,17 @@ impl Loupe {
         let size = self
             .scale
             .min(self.monitor.w as f32 / 320.)
-            .min(self.monitor.h as f32 / 370.);
+            .min(self.monitor.h as f32 / 380.);
         let s = |v: i32| (v as f32 * size).round() as i32;
-        let cell = s(if self.full { 15 } else { 11 }).max(1);
+        let cell = s(if self.full { 16 } else { 12 }).max(1);
         let (cols, rows) = if self.full { (15, 7) } else { (11, 7) };
         let (w, h) = (
             if self.full {
-                s(254)
+                s(264)
             } else {
-                cols * cell + s(20)
+                cols * cell + s(24)
             },
-            rows * cell + s(if self.full { 217 } else { 46 }),
+            rows * cell + s(if self.full { 228 } else { 52 }),
         );
         let side = |v: i32, len: i32, end: i32| {
             if v + s(24) + len <= end {
@@ -184,23 +184,33 @@ impl Loupe {
             w,
             h,
         )
-        .within(self.monitor.expand(-s(4)));
+        .within(self.monitor.expand(-s(8)));
         let mid = card.center().x;
         let grid = rect(
             mid - cols * cell / 2,
-            card.y + s(11),
+            card.y + s(12),
             cols * cell,
             rows * cell,
         );
-        let dark = 0xff191e28;
-        let white = 0xfff4f7ff;
-        let mint = 0xff63efc4;
+        let panel = 0xff161618;
+        let raised = 0xff242428;
+        let border = 0xff2e2e34;
+        let active_border = 0xff45454e;
+        let divider = 0xff29292f;
+        let ink = 0xffededef;
+        let secondary = 0xffa1a1aa;
+        let muted = 0xff92929d;
+        let stroke_w = (1. * size).max(1.);
         {
             let Some(g) = Canvas::new(frame) else { return };
-            g.round(card.expand(s(3)), s(15), 0x48000815);
-            g.round(card.expand(1), s(13), 0xff515968);
-            g.round(card, s(12), dark);
-            g.fill(grid, 0xff394051);
+            g.round(
+                rect(card.x, card.y + s(3), card.w, card.h).expand(s(2)),
+                s(14),
+                0x28000000,
+            );
+            g.round(card, s(12), panel);
+            g.stroke_round(card, s(12), border, stroke_w);
+            g.fill(grid, 0xff222226);
         }
         let (x, y) = (p.x - cols / 2, p.y - rows / 2);
         let (left, top) = (x.max(0), y.max(0));
@@ -226,74 +236,87 @@ impl Loupe {
         }
         let Some(g) = Canvas::new(frame) else { return };
         for i in 1..cols {
-            g.fill(rect(grid.x + i * cell, grid.y, 1, grid.h), 0x35000000)
+            g.fill(rect(grid.x + i * cell, grid.y, 1, grid.h), 0x2a000000)
         }
         for j in 1..rows {
-            g.fill(rect(grid.x, grid.y + j * cell, grid.w, 1), 0x35000000)
+            g.fill(rect(grid.x, grid.y + j * cell, grid.w, 1), 0x2a000000)
         }
+        g.outline(grid, border, 1.);
         let mark = rect(
             grid.x + cols / 2 * cell,
             grid.y + rows / 2 * cell,
             cell,
             cell,
         );
-        g.outline(mark, 0xff101521, 4.);
-        g.outline(mark, white, 2.);
-        let y = grid.bottom() + s(7);
+        g.outline(mark.expand(1), 0xcc000000, 1.);
+        g.outline(mark, ink, 1.5 * size);
+        let y = grid.bottom() + s(10);
         if !self.full {
-            g.dot(pt(mid - s(43), y + s(12)), s(8), c);
-            g.text(
-                rect(mid - s(34), y, s(81), s(24)),
+            let sw = rect(card.x + s(16), y + s(4), s(16), s(16));
+            g.round(sw, s(4), c);
+            g.stroke_round(sw, s(4), border, stroke_w);
+            g.mono(
+                rect(
+                    sw.right() + s(10),
+                    y,
+                    card.right() - sw.right() - s(24),
+                    s(24),
+                ),
                 &value(c, 0),
-                s(15),
-                white,
-                true,
+                s(13),
+                ink,
+                false,
+                0,
             );
             return;
         }
         let active = FORMAT.get();
         for (i, name) in FORMATS.iter().enumerate() {
-            let row = rect(card.x + s(10), y + s(28 * i as i32), card.w - s(20), s(27));
-            let col = if active == i { mint } else { white };
+            let row = rect(card.x + s(10), y + s(28 * i as i32), card.w - s(20), s(26));
             if active == i {
-                g.round(row, s(6), 0xff22483f)
+                g.round(row, s(6), raised);
+                g.stroke_round(row, s(6), active_border, stroke_w);
             }
-            g.text(
-                rect(row.x, row.y, s(55), row.h),
+            g.mono(
+                rect(row.x + s(10), row.y, s(40), row.h),
                 name,
-                s(12),
-                if active == i { mint } else { 0xffb2bdd0 },
-                true,
+                s(11),
+                if active == i { ink } else { muted },
+                active == i,
+                0,
             );
             if i == 0 {
-                g.round(rect(row.x + s(64), row.y + s(4), s(34), s(19)), s(4), c)
+                let sw = rect(row.x + s(56), row.y + s(5), s(22), s(16));
+                g.round(sw, s(4), c);
+                g.stroke_round(sw, s(4), border, stroke_w);
             }
-            g.text(
-                rect(row.x + s(53), row.y, row.w - s(53), row.h),
+            g.mono(
+                rect(row.x + s(54), row.y, row.w - s(64), row.h),
                 &value(c, i),
-                s(if i == 0 { 16 } else { 13 }),
-                col,
-                true,
-            )
+                s(if i == 0 { 13 } else { 12 }),
+                if active == i { ink } else { secondary },
+                active == i,
+                2,
+            );
         }
-        g.fill(
-            rect(card.x + s(14), y + s(145), card.w - s(28), 1),
-            0xff394052,
-        );
-        g.text(
-            rect(card.x, y + s(150), w, s(21)),
-            "Tab   Format      Click   Copy",
-            s(13),
-            white,
-            true,
-        );
-        g.text(
-            rect(card.x, y + s(172), w, s(20)),
-            "Arrows   Nudge      Esc   Back",
-            s(12),
-            0xffb2bdd0,
-            true,
-        )
+        let foot = y + s(146);
+        g.fill(rect(card.x + s(12), foot, card.w - s(24), 1), divider);
+        let draw_hint = |x: i32, hy: i32, key: &str, label: &str| {
+            let kw = s(key.len() as i32 * 7 + 16);
+            g.keycap(rect(x, hy, kw, s(18)), key, s(10), size);
+            g.ui_text(
+                rect(x + kw + s(6), hy, s(56), s(18)),
+                label,
+                s(11),
+                secondary,
+                false,
+                0,
+            );
+        };
+        draw_hint(card.x + s(14), foot + s(10), "Tab", "Format");
+        draw_hint(card.x + s(146), foot + s(10), "Click", "Copy");
+        draw_hint(card.x + s(14), foot + s(34), "Arrows", "Nudge");
+        draw_hint(card.x + s(146), foot + s(34), "Esc", "Back");
     }
 }
 #[cfg(test)]

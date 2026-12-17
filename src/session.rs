@@ -73,7 +73,7 @@ impl Session {
             if !dimmed.copy(&original, editor.bounds, pt(0, 0)) {
                 return None;
             }
-            Canvas::new(&dimmed)?.fill(editor.bounds, 0x8309101d);
+            Canvas::new(&dimmed)?.fill(editor.bounds, 0x8c09090b);
             let mut this = Self {
                 bounds: b,
                 editor,

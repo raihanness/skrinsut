@@ -53,6 +53,8 @@ The desktop stores an upload-only key in `%LOCALAPPDATA%\Skrinsut\cloud.ini`. Tr
 
 ## Invite someone to upload
 
+![Upload keys showing the storage limit, recent activity and status for each key](../docs/keys.png)
+
 Sign in as the owner, open **Upload keys → Create key**, and give the key a name. Set a storage limit or expiration if you want. Download the settings and send `Cloud.skrinsut` privately. Your friend can import it from the tray menu and use **Ctrl+D** right away. Anyone with a copy can upload and get share links. Only the owner can browse the gallery, edit screenshots or delete them.
 
 Use **Manage** to see that key’s screenshots, change its limits or download the file again. **Disable** pauses uploads. **Regenerate** replaces the credential, so send the new file to its user. **Revoke** permanently retires the key. None of these actions remove existing screenshots or change their links.

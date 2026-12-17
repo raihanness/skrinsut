@@ -1,4 +1,4 @@
-# Skrinsut
+# <img src="cloud/web/mark.svg" width="32" alt=""> Skrinsut
 
 A small screenshot tool for Windows. Press **Print Screen**, drag over what you want, then hit **Ctrl+C** to copy or **Ctrl+S** to save a PNG.
 
@@ -6,7 +6,7 @@ A small screenshot tool for Windows. Press **Print Screen**, drag over what you 
 
 ![A screenshot with a highlighted line, a red arrow and the Skrinsut toolbar](docs/preview.png)
 
-Extract the ZIP and run `Skrinsut.exe`. It stays in the system tray. If Windows already uses Print Screen, right-click the tray icon and choose **Region shortcut**.
+Extract the ZIP and run `Skrinsut.exe`. It stays in the system tray. To use a different key, right-click the tray icon, choose **Change capture shortcut...**, press your shortcut and click **Save**.
 
 ## While capturing
 

@@ -100,7 +100,7 @@ impl Pin {
             let dc = BeginPaint(hwnd, &mut ps);
             let mut r = RECT::default();
             GetClientRect(hwnd, &mut r);
-            let border = CreateSolidBrush(0x00281e19);
+            let border = CreateSolidBrush(0x00343030);
             FrameRect(dc, &r, border);
             DeleteObject(border);
             SetStretchBltMode(dc, HALFTONE);
@@ -149,7 +149,7 @@ impl Pin {
         unsafe {
             let m = CreatePopupMenu();
             let status = format!(
-                "Zoom {:.0}%    ·    Opacity {}%",
+                "Zoom {:.0}%, Opacity {}%",
                 self.zoom.get() * 100.,
                 self.opacity.get()
             );

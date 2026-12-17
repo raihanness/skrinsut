@@ -64,7 +64,7 @@ function title(text) {
 }
 function getKey(dir, name, env) {
   if (env) {
-    if (!/^[a-zA-Z0-9_-]{32,128}$/.test(env)) throw Error(name + ' needs 32–128 URL-safe characters.')
+    if (!/^[a-zA-Z0-9_-]{32,128}$/.test(env)) throw Error(name + ' needs 32 to 128 URL-safe characters.')
     return env
   }
   const path = join(dir, name + '.key')
@@ -299,7 +299,7 @@ export function createCloud({ dir, origin, admin, upload }) {
         owner || !pass || (Number(until) > Date.now() && safe(proof || '', sign(id + pass + until)))
       if (read && route === 's') {
         const meta =
-          '<meta property="og:title" content="Shared screenshot · Skrinsut"><meta property="og:type" content="website">'
+          '<meta property="og:title" content="Shared screenshot - Skrinsut"><meta property="og:type" content="website">'
         return page(
           meta +
             (pass
@@ -347,7 +347,7 @@ export function createCloud({ dir, origin, admin, upload }) {
         if (data.password === null) next = null
         else if (data.password !== undefined) {
           if (typeof data.password !== 'string' || data.password.length < 8 || data.password.length > 200)
-            fail(400, 'Use a password of 8–200 characters.')
+            fail(400, 'Use a password of 8 to 200 characters.')
           const salt = secret(16)
           next = salt + '.' + (await passwordHash(data.password, salt))
         }

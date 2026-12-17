@@ -6,6 +6,7 @@ mod effects;
 mod graphics;
 mod pin;
 mod session;
+mod shortcut;
 #[cfg(test)]
 mod tests;
 mod tray;
@@ -208,7 +209,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             cloud::finish(hwnd);
             return 0;
         }
-        WM_HOTKEY | tray::BEGIN => {
+        WM_HOTKEY => {
+            if let Some(mode) = tray::hotkey_mode(w) {
+                begin(hwnd, mode);
+            }
+            return 0;
+        }
+        tray::BEGIN => {
             begin(hwnd, w);
             return 0;
         }

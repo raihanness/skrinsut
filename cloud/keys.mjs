@@ -87,7 +87,7 @@ export function uploadKeys(db, ownerKey, original, origin, fail) {
       name.length > 50 ||
       /[\x00-\x1f\x7f]/.test(name)
     )
-      fail(400, 'Enter a name of 1–50 characters.')
+      fail(400, 'Enter a name of 1 to 50 characters.')
     if (
       sources.some((s) => s.name.toLowerCase() === name.toLowerCase()) ||
       db.prepare('SELECT 1 FROM upload_keys WHERE name=? AND id<>?').get(name, id || '')

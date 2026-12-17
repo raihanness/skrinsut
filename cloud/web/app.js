@@ -13,13 +13,14 @@ const paths = {
   lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 5v2',
   close: 'M6 6l12 12M6 18 18 6',
   arrow: 'M4 12h16m-7-7 7 7-7 7',
+  back: 'M20 12H4m7 7-7-7 7-7',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
   download: 'M4 15v5h16v-5M12 3v12M6 9l6 6 6-6',
   trash: 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
   edit: 'M4 16 16 4l4 4L8 20H4zM13 7l4 4',
 }
 const icon = (k) =>
-  '<svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' +
+  '<svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' +
   paths[k] +
   '"/></svg>'
 document.querySelectorAll('[data-i]').forEach((i) => (i.innerHTML = icon(i.dataset.i)))
@@ -74,7 +75,7 @@ async function copy(text) {
   try {
     await navigator.clipboard.writeText(text)
     toast(
-      text.startsWith('#') ? text + ' copied' : local ? 'Local link copied · This PC only' : 'Link copied',
+      text.startsWith('#') ? text + ' copied' : local ? 'Local link copied (this PC only)' : 'Link copied',
     )
   } catch {
     prompt('Copy this value', text)
@@ -139,7 +140,7 @@ $('connect').onclick = guard(async () => {
     return toast('Create or enable an upload key first.')
   }
   popup(
-    '<div class="pad"><h2>Connect desktop</h2><p>Upload directly from the Skrinsut capture toolbar.</p><ol><li>Download your settings file below.</li><li>Right-click the Skrinsut tray icon. Choose <strong>Skrinsut Cloud → Import server settings</strong>.</li><li>Select the file and confirm the server address. Press <kbd>Ctrl+D</kbd> in a capture to upload.</li></ol><small>This file contains your private upload key. Delete the downloaded copy after importing.</small><div class="actions"><button class="primary" id="config">' +
+    '<div class="pad"><h2>Connect desktop</h2><p>Upload directly from the Skrinsut capture toolbar.</p><ol><li>Download your settings file below.</li><li>Right-click the Skrinsut tray icon and choose <strong>Skrinsut Cloud, Import server settings</strong>.</li><li>Select the file and confirm the server address. Press <kbd>Ctrl</kbd> <kbd>D</kbd> in a capture to upload.</li></ol><small>This file contains your private upload key. Delete the downloaded copy after importing.</small><div class="actions"><button class="primary" id="config">' +
       icon('download') +
       'Download settings</button></div></div>',
   )
@@ -171,14 +172,15 @@ function card(item) {
     '<button class="preview" aria-label="View screenshot"><img loading="lazy" alt=""><span class="badge">' +
     (item.locked ? icon('lock') : '') +
     (item.expires ? icon('clock') : '') +
-    '</span></button><div class="details"><button class="name"></button><div class="meta"><span></span><button class="icon" aria-label="Copy share link" title="Copy share link">' +
+    '</span></button><div class="details"><button class="name"></button><div class="meta"><span class="meta-text"><span class="meta-date"></span><span class="meta-size"></span></span><button class="icon" aria-label="Copy share link" title="Copy share link">' +
     icon('link') +
     '</button></div></div>'
   const get = (s) => el.querySelector(s)
   get('img').src = '/thumb/' + item.id
   get('.name').textContent = item.title
   get('.name').onclick = get('.preview').onclick = () => viewer(item)
-  get('.meta span').textContent = date(item.created) + ' · ' + size(item.size)
+  get('.meta-date').textContent = date(item.created)
+  get('.meta-size').textContent = size(item.size)
   get('.icon').onclick = () => copy(share(item.id))
   return el
 }
@@ -209,15 +211,15 @@ async function load(more = false, background = false) {
   )
   $('uploader').value = uploader
   $('library').hidden = $('tools').hidden = $('foot').hidden = false
-  $('location').textContent = local ? 'Local server · Links work on this PC only' : location.host
+  $('location').textContent = local ? 'Local server (this PC only)' : location.host
   const { total, count, bytes, images } = result
-  $('stats').textContent = total + ' image' + (total === 1 ? '' : 's') + '  ·  ' + size(bytes) + ' stored'
+  $('stats').textContent = total + ' image' + (total === 1 ? '' : 's') + ', ' + size(bytes) + ' stored'
   if (!more) $('items').replaceChildren()
   images.forEach((item) => $('items').append(card(item)))
   $('more').hidden = offset + images.length >= count
   $('empty').hidden = count > 0
   const filtered = q || filter !== 'all' || uploader
-  $('emptyTitle').textContent = filtered ? 'No screenshots found' : 'Drop your first screenshot here'
+  $('emptyTitle').textContent = filtered ? 'No screenshots found' : 'Drop your first screenshot'
   $('emptyHelp').hidden = !!filtered
   $('browse').innerHTML = filtered ? 'Clear filters' : icon('folder') + 'Choose images'
   $('browse').onclick = filtered
@@ -271,7 +273,7 @@ function prepare(files) {
     let last
     try {
       while (files.length) {
-        btn.textContent = 'Uploading · ' + files.length + ' left'
+        btn.textContent = 'Uploading (' + files.length + ' left)'
         const file = files[0]
         last = await api(
           'images?' + new URLSearchParams({ title: file.name.replace(/\.[^.]+$/, ''), expiry }),
@@ -310,7 +312,7 @@ document.onpaste = (e) => {
 }
 function viewer(item) {
   const html =
-    '<div class="viewer"><img id="photo" alt="Screenshot"></div><div class="readout"><canvas id="chip" width="18" height="18" hidden></canvas><span id="read">Point at the image to inspect colors. Click to copy HEX.</span></div><div class="info"><div><h2 id="title"></h2><p id="info"></p></div><div class="actions"><button id="link" class="primary">' +
+    '<div class="viewer"><img id="photo" alt="Screenshot"></div><div class="readout"><span class="readout-swatch"><canvas id="chip" width="16" height="16" hidden></canvas><span id="readHex" class="readout-hex"></span></span><span id="readRgba" class="readout-rgba"></span><span id="read" class="readout-hint">Point at the image to inspect colors, click to copy HEX</span></div><div class="info"><div><h2 id="title"></h2><div id="info" class="info-meta"></div></div><div class="actions"><button id="link" class="primary">' +
     icon('link') +
     'Copy link</button><button id="direct">Direct PNG</button><a id="download" class="button icon" aria-label="Download PNG" title="Download PNG">' +
     icon('download') +
@@ -330,18 +332,24 @@ function viewer(item) {
     $('shared').hidden = false
   } else popup(html, true)
   $('title').textContent = item.title
-  $('info').textContent =
-    item.w +
-    ' × ' +
-    item.h +
-    ' · ' +
-    size(item.size) +
-    (!shared && names.has(item.uploader) ? ' · Uploaded by ' + names.get(item.uploader) : '') +
-    (item.locked ? ' · Password protected' : '') +
-    (item.expires ? ' · Expires ' + date(item.expires) : '')
+  const parts = [
+    [item.w + ' × ' + item.h, true],
+    [size(item.size), true],
+    !shared && names.has(item.uploader) ? ['Uploaded by ' + names.get(item.uploader), false] : null,
+    item.locked ? ['Password protected', false] : null,
+    item.expires ? ['Expires ' + date(item.expires), false] : null,
+  ].filter(Boolean)
+  $('info').replaceChildren(
+    ...parts.map(([text, mono]) => {
+      const span = document.createElement('span')
+      if (mono) span.className = 'mono'
+      span.textContent = text
+      return span
+    }),
+  )
   const photo = $('photo')
   photo.src = direct(item.id)
-  photo.onerror = () => ($('read').textContent = 'Image unavailable. The link may have expired.')
+  photo.onerror = () => ($('read').textContent = 'Image unavailable, link may have expired')
   $('link').onclick = () => copy(share(item.id))
   $('direct').hidden = !!item.locked
   $('direct').onclick = () => copy(direct(item.id))
@@ -353,9 +361,9 @@ function viewer(item) {
     const r = photo.getBoundingClientRect()
     const x = Math.min(item.w - 1, Math.max(0, Math.floor(((e.clientX - r.x) * item.w) / r.width)))
     const y = Math.min(item.h - 1, Math.max(0, Math.floor(((e.clientY - r.y) * item.h) / r.height)))
-    ctx.clearRect(0, 0, 18, 18)
+    ctx.clearRect(0, 0, 16, 16)
     ctx.imageSmoothingEnabled = false
-    ctx.drawImage(photo, x, y, 1, 1, 0, 0, 18, 18)
+    ctx.drawImage(photo, x, y, 1, 1, 0, 0, 16, 16)
     const [a, b, c, d] = ctx.getImageData(0, 0, 1, 1).data
     const hex =
       '#' +
@@ -364,8 +372,9 @@ function viewer(item) {
         .join('')
         .toUpperCase()
     chip.hidden = false
-    $('read').textContent =
-      hex + '   ·   rgba(' + [a, b, c, +(d / 255).toFixed(2)].join(', ') + ')   ·   Click to copy HEX'
+    $('readHex').textContent = hex
+    $('readRgba').textContent = 'rgba(' + [a, b, c, +(d / 255).toFixed(2)].join(', ') + ')'
+    $('read').textContent = 'Click to copy HEX'
     return hex
   }
   photo.onpointermove = inspect
@@ -535,7 +544,7 @@ function keyDialog(key) {
     <input id="keyName" maxlength="50" placeholder="Person or device" required>
     <label for="keyQuota">Storage limit (MB)</label>
     <input id="keyQuota" type="number" min="0.01" max="10000000" step="0.01" placeholder="Unlimited">
-    <label for="keyExpiry">Expires on · local time</label>
+    <label for="keyExpiry">Expiration (local time)</label>
     <input id="keyExpiry" type="datetime-local">
     <small>Leave either limit blank to skip it. Existing links keep their own expiration dates.</small>
     ${canEdit ? '<div class="actions"><button class="primary">' + (key ? 'Save changes' : 'Create key') + '</button></div>' : ''}
@@ -573,7 +582,7 @@ function keyDialog(key) {
       if (!updated || !modal.open) return
       if (offerDownload && activeKey(updated)) {
         popup(
-          `<div class="pad"><h2>Settings ready</h2><p id="recipient"></p><p>Import the file from the tray menu under Skrinsut Cloud → Import server settings. Anyone with the file can upload.</p><div class="actions"><button class="primary" id="readyDownload">${icon('download')}Download settings</button><button id="done">Done</button></div></div>`,
+          `<div class="pad"><h2>Settings ready</h2><p id="recipient"></p><p>Import the file from the tray menu under Skrinsut Cloud, Import server settings. Anyone with the file can upload.</p><div class="actions"><button class="primary" id="readyDownload">${icon('download')}Download settings</button><button id="done">Done</button></div></div>`,
         )
         $('recipient').textContent = 'Send Cloud.skrinsut privately to ' + updated.name + '.'
         $('readyDownload').onclick = guard(() => downloadKey('keys/' + result.id + '/config'))
@@ -625,7 +634,7 @@ function keyDialog(key) {
     popup(`<div class="pad"><h2 id="confirmName"></h2>
       <p>${revoke ? 'This permanently blocks uploads with this key. You cannot enable it again.' : 'The old settings file will stop working immediately. Import a new file on each device that uses this key.'} Existing screenshots and links will stay available.</p>
       <div class="actions"><button id="cancelKey">Cancel</button><button class="danger" id="confirmKey">${action} key</button></div></div>`)
-    $('confirmName').textContent = action + ' “' + key.name + '”?'
+    $('confirmName').textContent = action + ' "' + key.name + '"?'
     $('cancelKey').onclick = () => keyDialog(key)
     $('confirmKey').onclick = guard(() =>
       revoke

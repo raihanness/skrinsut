@@ -165,6 +165,15 @@ impl Drop for Surface {
     }
 }
 
+struct TextOpt<'a> {
+    families: &'a [&'a str],
+    size: i32,
+    color: u32,
+    bold: bool,
+    align_h: i32,
+    vcenter: bool,
+}
+
 pub struct Canvas(*mut gp::GpGraphics);
 impl Drop for Canvas {
     fn drop(&mut self) {
@@ -218,8 +227,25 @@ impl Canvas {
         })
     }
     pub fn round(&self, r: Area, radius: i32, c: u32) {
+        self.with_round_path(r, radius, |path| {
+            self.brush(c, |b| unsafe {
+                gp::GdipFillPath(self.0, b, path);
+            });
+        });
+    }
+    pub fn stroke_round(&self, r: Area, radius: i32, c: u32, width: f32) {
+        self.with_round_path(r, radius, |path| {
+            self.pen(c, width, |pen| unsafe {
+                gp::GdipDrawPath(self.0, pen, path);
+            });
+        });
+    }
+    fn with_round_path(&self, r: Area, radius: i32, draw: impl FnOnce(*mut gp::GpPath)) {
+        if r.w <= 0 || r.h <= 0 {
+            return;
+        }
         unsafe {
-            let d = (radius * 2).min(r.w).min(r.h) as f32;
+            let d = (radius * 2).min(r.w).min(r.h).max(1) as f32;
             let (x, y, u, v) = (
                 r.x as f32,
                 r.y as f32,
@@ -234,10 +260,23 @@ impl Canvas {
                 gp::GdipAddPathArc(path, a, b, d, d, t, 90.);
             }
             gp::GdipClosePathFigure(path);
-            self.brush(c, |b| {
-                gp::GdipFillPath(self.0, b, path);
-            });
+            draw(path);
             gp::GdipDeletePath(path);
+        }
+    }
+    pub fn keycap(&self, r: Area, label: &str, font_size: i32, scale: f32) {
+        let rad = (4. * scale).round().max(3.) as i32;
+        self.round(r, rad, 0xff222226);
+        self.stroke_round(r, rad, 0xff3b3b42, (1. * scale).max(1.));
+        self.mono(r, label, font_size, 0xffd4d4d8, false, 1);
+    }
+    pub fn app_icon(&self, r: Area) {
+        unsafe {
+            let mut bitmap = null_mut();
+            if gp::GdipCreateBitmapFromHICON(crate::tray::icon(), &mut bitmap) == 0 {
+                gp::GdipDrawImageRectI(self.0, bitmap.cast(), r.x, r.y, r.w, r.h);
+                gp::GdipDisposeImage(bitmap.cast());
+            }
         }
     }
     pub fn dot(&self, p: Pt, r: i32, c: u32) {
@@ -285,27 +324,35 @@ impl Canvas {
             gp::GdipFillPolygon(self.0, br, tri.as_ptr(), 4, gp::FillModeWinding);
         })
     }
-    pub fn text(&self, r: Area, msg: &str, size: i32, color: u32, center: bool) {
+    fn draw_text(&self, r: Area, msg: &str, opt: TextOpt<'_>) {
         unsafe {
             let mut family = null_mut();
-            let mut font = null_mut();
-            let mut format = null_mut();
-            if gp::GdipCreateFontFamilyFromName(wide("Segoe UI").as_ptr(), null_mut(), &mut family)
-                != 0
-            {
+            for name in opt.families {
+                if gp::GdipCreateFontFamilyFromName(wide(name).as_ptr(), null_mut(), &mut family)
+                    == 0
+                {
+                    break;
+                }
+            }
+            if family.is_null() {
                 return;
             }
-            if gp::GdipCreateFont(
-                family,
-                size as f32,
-                gp::FontStyleBold,
-                gp::UnitPixel,
-                &mut font,
-            ) == 0
-            {
+            let mut font = null_mut();
+            let mut format = null_mut();
+            let style = if opt.bold {
+                gp::FontStyleBold
+            } else {
+                gp::FontStyleRegular
+            };
+            if gp::GdipCreateFont(family, opt.size as f32, style, gp::UnitPixel, &mut font) == 0 {
                 gp::GdipCreateStringFormat(gp::StringFormatFlagsNoWrap, 0, &mut format);
-                if center {
-                    gp::GdipSetStringFormatAlign(format, gp::StringAlignmentCenter);
+                let align = match opt.align_h {
+                    1 => gp::StringAlignmentCenter,
+                    2 => gp::StringAlignmentFar,
+                    _ => gp::StringAlignmentNear,
+                };
+                gp::GdipSetStringFormatAlign(format, align);
+                if opt.vcenter {
                     gp::GdipSetStringFormatLineAlign(format, gp::StringAlignmentCenter);
                 }
                 let bounds = gp::RectF {
@@ -314,7 +361,7 @@ impl Canvas {
                     Width: r.w as f32,
                     Height: r.h as f32,
                 };
-                self.brush(color, |b| {
+                self.brush(opt.color, |b| {
                     gp::GdipDrawString(self.0, wide(msg).as_ptr(), -1, font, &bounds, format, b);
                 });
                 gp::GdipDeleteStringFormat(format);
@@ -322,6 +369,52 @@ impl Canvas {
             }
             gp::GdipDeleteFontFamily(family);
         }
+    }
+    pub fn text(&self, r: Area, msg: &str, size: i32, color: u32, center: bool) {
+        self.draw_text(
+            r,
+            msg,
+            TextOpt {
+                families: &["Segoe UI"],
+                size,
+                color,
+                bold: true,
+                align_h: if center { 1 } else { 0 },
+                vcenter: center,
+            },
+        );
+    }
+    pub fn ui_text(&self, r: Area, msg: &str, size: i32, color: u32, semibold: bool, align_h: i32) {
+        self.draw_text(
+            r,
+            msg,
+            TextOpt {
+                families: if semibold {
+                    &["Segoe UI Semibold", "Segoe UI"]
+                } else {
+                    &["Segoe UI"]
+                },
+                size,
+                color,
+                bold: false,
+                align_h,
+                vcenter: true,
+            },
+        );
+    }
+    pub fn mono(&self, r: Area, msg: &str, size: i32, color: u32, bold: bool, align_h: i32) {
+        self.draw_text(
+            r,
+            msg,
+            TextOpt {
+                families: &["Cascadia Mono", "Consolas", "Segoe UI"],
+                size,
+                color,
+                bold,
+                align_h,
+                vcenter: true,
+            },
+        );
     }
     pub fn marks(&self, e: &Editor, preview: bool) {
         let Some(c) = e.crop else { return };
