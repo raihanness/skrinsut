@@ -9,7 +9,6 @@ const DIVIDER: u32 = 0xff29292f;
 const INK: u32 = 0xffededef;
 const SECONDARY: u32 = 0xffa1a1aa;
 const MUTED: u32 = 0xff898993;
-const PRIMARY_BG: u32 = 0xffededef;
 const PRIMARY_HOVER: u32 = 0xffffffff;
 const PRIMARY_INK: u32 = 0xff111113;
 
@@ -24,6 +23,7 @@ pub enum Action {
     Undo,
     Redo,
     Save,
+    QuickSave,
     Upload,
     Pin,
     Picker,
@@ -53,7 +53,7 @@ impl Action {
             Undo => ("Undo", "Ctrl+Z"),
             Redo => ("Redo", "Ctrl+Y"),
             Copy => ("Copy", "Ctrl+C"),
-            Save => ("Save PNG", "Ctrl+S"),
+            Save => ("Save image", "Ctrl+S"),
             Upload => ("Upload", "Ctrl+D"),
             Cancel => ("Cancel", "Esc"),
             _ => ("", ""),
@@ -61,6 +61,8 @@ impl Action {
     }
 }
 pub struct Toolbar {
+    pub destination: Option<String>,
+    pub fade: u32,
     pub panel: Area,
     pub popup: Option<Area>,
     buttons: Vec<(Action, Area)>,
@@ -163,6 +165,8 @@ impl Toolbar {
             popup = Some(pop);
         }
         Self {
+            destination: None,
+            fade: 255,
             panel,
             popup,
             buttons,
@@ -195,7 +199,7 @@ impl Toolbar {
             g.fill(rect(r.x + s(12), r.y + s(41), r.w - s(24), 1), DIVIDER);
             match hover {
                 Some(Swatch(c) | Color(c)) => {
-                    g.mono(
+                    g.ui_text(
                         rect(r.x + s(12), r.y + s(46), s(108), s(28)),
                         &crate::color::value(c, 0),
                         s(12),
@@ -208,7 +212,7 @@ impl Toolbar {
                     g.ui_text(
                         rect(r.x + s(12), r.y + s(46), s(108), s(28)),
                         "From selection",
-                        s(12),
+                        s(13),
                         SECONDARY,
                         false,
                         0,
@@ -237,12 +241,16 @@ impl Toolbar {
                 0xffc4c4cc
             };
             if a == Copy {
-                g.round(r, s(8), if over { PRIMARY_HOVER } else { PRIMARY_BG });
+                if over {
+                    g.round(r, s(8), PRIMARY_HOVER)
+                } else {
+                    g.raw(|| g.round(r, s(8), crate::prefs::accent()));
+                }
             } else if active {
                 g.round(r, s(8), ACTIVE_BG);
                 g.stroke_round(r, s(8), ACTIVE_BORDER, stroke_w);
             } else if over && !disabled {
-                g.round(r, s(8), SURFACE);
+                g.round(r, s(8), (SURFACE & 0xffffff) | (self.fade << 24));
             }
             let mut mid = r.center();
             if a == Copy {
@@ -255,11 +263,12 @@ impl Toolbar {
             };
             match a {
                 Pick(Tool::Move) => {
-                    line(&[(-7, 0), (7, 0)]);
-                    line(&[(0, -7), (0, 7)]);
+                    // Leave space between the four heads, even at small scales.
+                    line(&[(-9, 0), (9, 0)]);
+                    line(&[(0, -9), (0, 9)]);
                     for k in [-1, 1] {
-                        line(&[(-3, k * 4), (0, k * 7), (3, k * 4)]);
-                        line(&[(k * 4, -3), (k * 7, 0), (k * 4, 3)]);
+                        line(&[(-3, k * 6), (0, k * 9), (3, k * 6)]);
+                        line(&[(k * 6, -3), (k * 9, 0), (k * 6, 3)]);
                     }
                 }
                 Pick(Tool::Pen) => {
@@ -275,7 +284,7 @@ impl Toolbar {
                 Pick(Tool::Highlight) => {
                     line(&[(-5, 1), (3, -7), (7, -3), (-1, 5), (-5, 1)]);
                     line(&[(-4, 2), (-7, 5), (-4, 5), (-3, 4)]);
-                    g.fill(rect(mid.x - s(7), mid.y + s(7), s(14), s(2)), e.highlight);
+                    g.raw(|| g.fill(rect(mid.x - s(7), mid.y + s(7), s(14), s(2)), e.highlight));
                 }
                 Pick(Tool::Text) => {
                     line(&[(-6, -4), (-6, -6), (6, -6), (6, -4)]);
@@ -344,7 +353,7 @@ impl Toolbar {
                     } else if c == 0xff11131b {
                         g.dot(mid, s(8), BORDER);
                     }
-                    g.dot(mid, s(7), c);
+                    g.raw(|| g.dot(mid, s(7), c));
                 }
                 Size | Width(_) => {
                     let n = if let Width(n) = a { n } else { e.width };
@@ -406,11 +415,23 @@ impl Toolbar {
                     line(&[(-5, -5), (5, 5)]);
                     line(&[(-5, 5), (5, -5)]);
                 }
-                Blank | Sample => (),
+                Blank | Sample | QuickSave => (),
             }
-            let (label, key) = a.tip();
+            let (mut label, key) = a.tip();
+            let detail;
+            if over && a == Upload {
+                detail = format!(
+                    "Upload to {}",
+                    self.destination.as_deref().unwrap_or("cloud")
+                );
+                label = &detail;
+            } else if over && a == Size {
+                detail = format!("Stroke  {} px", e.width);
+                label = &detail;
+            }
             if over && !label.is_empty() && self.popup.is_none() {
-                let lw = s(label.len() as i32 * 8 + 8);
+                let lw =
+                    s(label.chars().count() as i32 * 8 + 8).min((monitor.w - s(128)).max(s(48)));
                 let kw = if key.is_empty() {
                     0
                 } else {
@@ -438,7 +459,7 @@ impl Toolbar {
                     g.keycap(
                         rect(tip.x + s(10) + lw + gap, tip.y + s(5), kw, s(18)),
                         key,
-                        s(10),
+                        s(11),
                         self.scale,
                     );
                 }
@@ -514,7 +535,7 @@ pub fn overlay(
         let badge = rect(c.x, y, w, s(24)).within(monitor.expand(-s(4)));
         g.round(badge, s(6), PANEL);
         g.stroke_round(badge, s(6), BORDER, stroke_w);
-        g.mono(badge, &title, s(12), INK, false, 1);
+        g.ui_text(badge, &title, s(13), INK, false, 1);
         if let Some(b) = bar {
             b.draw(g, e, hover, monitor);
         }

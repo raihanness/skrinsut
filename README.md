@@ -1,27 +1,91 @@
 # <img src="cloud/web/mark.svg" width="32" alt=""> Skrinsut
 
-A small screenshot tool for Windows. Press **Print Screen**, drag over what you want, then hit **Ctrl+C** to copy or **Ctrl+S** to save a PNG.
+A small screenshot tool for Windows. Press **Print Screen**, drag over what you want, then press **Ctrl+C** to copy it or **Ctrl+S** to save it. Capture and editing work offline.
 
-[Download Skrinsut for Windows x64](https://github.com/raihanness/skrinsut/releases) · [Keyboard shortcuts](docs/shortcuts.md)
+[Download for Windows x64](https://github.com/raihanness/skrinsut/releases) · [All shortcuts](docs/shortcuts.md) · [Host your own gallery](cloud/README.md)
 
-![A screenshot with a highlighted line, a red arrow and the Skrinsut toolbar](docs/preview.png)
+![An edited capture with a highlight, an arrow and a palette sampled from the selection](docs/preview.png)
 
-Extract the ZIP and run `Skrinsut.exe`. It stays in the system tray. To use a different key, right-click the tray icon, choose **Change capture shortcut...**, press your shortcut and click **Save**.
+## Getting started
 
-## While capturing
+Extract the Windows ZIP and run **Skrinsut.exe**. The app is a single executable with Geist built in. There's no installer, account or separate runtime to set up.
 
-- **I** picks a color from the screen. Use the arrow keys to move one pixel at a time.
-- **D** covers sensitive text with a solid black rectangle.
-- **Ctrl+P** pins the selection above other windows. Double-click the pin to close it.
+After your first capture, look for the **S** in the system tray. Click it to capture again. Right-click and choose **Settings** to change your preferences. If another app already uses Print Screen, the tray menu shows which shortcut is active.
 
-## Sharing
+![General settings for startup and uploads](docs/settings.png)
 
-Skrinsut works offline. If you [run your own server](cloud/README.md), **Ctrl+D** uploads the edited selection and copies a link. Anyone with the link can view the image unless you set a password.
+| Settings | What you can change |
+| --- | --- |
+| General | Start at sign-in, sounds, copy and save notifications, automatic link copying and upload previews |
+| Capture | Quick copy or save, include the pointer, remember your selection or drawing tools, double-click to copy |
+| Hotkeys | Record a different shortcut for region, desktop, active window or color picker |
+| Output | Save folder, filename pattern, PNG, JPEG with adjustable quality or lossless WebP |
+| Appearance | Dark, light or Windows theme, accent color, overlay darkness and toolbar animation |
+| Cloud | Server profiles, link expiry and a password prompt before uploading |
+| About | Compare your version with the latest GitHub release |
 
-Want to let a friend upload? Open **Upload keys** in your gallery and [make them a settings file](cloud/README.md#invite-someone-to-upload). You can set a storage limit and turn off their access later.
+Click **OK** to apply changes across all tabs, or **Cancel** to discard them.
+
+In **About**, click **Check for updates** to see the latest version next to yours. If a newer build is available, **View release** opens it on GitHub. Skrinsut only checks when you click and never downloads or installs an update automatically.
+
+## Capture and edit
+
+| What you want to do | How |
+| --- | --- |
+| Select an area | Press **Print Screen** and drag. Pull an edge to resize. |
+| Capture all displays or the active window | **Shift+Print Screen** or **Alt+Print Screen** |
+| Point something out | Use the pen, line, arrow, rectangle, highlighter or text tool. Hold **Shift** to straighten a line. |
+| Hide private details | Press **D** and drag a solid black box over them. **B** blurs and **X** pixelates. |
+| Undo or redo | **Ctrl+Z** or **Ctrl+Y** |
+| Keep a reference on screen | **Ctrl+P** pins the crop above other windows. Drag to move, scroll to zoom or double-click to close. |
+| Cancel | Press **Esc** or right-click away from the Upload button. |
+
+**Want to skip the editor?** In **Settings → Capture**, choose **Copy immediately** or **Save immediately**. Drag a new region and release to finish. Hold **Ctrl** as you release when you want to edit first. By default, the editor stays open. With the Move tool active, double-click inside the crop to copy it. Scroll to adjust stroke width.
+
+Use solid redaction for secrets. Blur and pixelation can leave text readable. Check the crop before you share it.
+
+## Pick a color
+
+Press **Ctrl+Alt+I** anywhere, or **I** during a capture. Move with the mouse or nudge one pixel at a time with the arrow keys. **Tab** switches between HEX, RGB, RGBA, HSL and HSV. Click to copy.
+
+![The magnifier and five color formats](docs/picker.png)
+
+While editing, the picked color becomes your drawing color. Open the color button to see a palette from your selection. The tray keeps the last six colors until you quit.
+
+## Share a screenshot
+
+Sharing is optional. You need a Skrinsut Cloud server address and an upload key from that server. You can [run your own](cloud/README.md) or use an invitation from someone you trust.
+
+1. Right-click the tray icon and open **Settings → Cloud**.
+2. Choose **Import file** for a `.skrinsut` file, or **Add server** to enter the address and upload key. Check the address, give it a name, then click **Save** and **OK**.
+3. Capture an area and press **Ctrl+D**. Only the edited selection uploads. By default, Skrinsut copies the share link when the upload succeeds.
+
+![The upload window showing the share link and Copy link and Open buttons](docs/uploaded.png)
+
+The window stays open while you hover. If you miss it, choose **Copy last share link** in the tray. If an upload fails, you can retry or save the PNG locally.
+
+**Using two servers?** Add each one once, then choose the **Upload server** in **Settings → Cloud** and click **OK** to switch. Each server remembers its own **Link expiry**. Hover over Upload to check the destination, or right-click it to pick a server for just that screenshot.
+
+For sensitive captures, enable **Ask for a password before each upload**. The link is protected from the moment it’s created. Send the password separately. This requires Skrinsut Cloud 0.6 or later. Older servers reject protected uploads. Cloud uploads always use PNG, regardless of your local save format.
+
+## Your gallery
+
+![A self-hosted gallery with search, filters and screenshot previews](docs/gallery.png)
+
+- Search by title, filter by uploader, or find links with passwords or expiry dates. You can also paste or drag images into the gallery.
+- Anyone with an unprotected link can see that image. Open **Edit** to set a password or change when the link expires. Hover over a shared image and click to copy a pixel's HEX value.
+- The **owner key** opens the gallery and its management tools. [Individual upload keys](cloud/README.md#invite-someone-to-upload) let others upload and share without browsing your gallery. Set storage limits, pause access or revoke a key whenever you need to.
+
+## Where settings live
+
+Normally, Windows keeps your preferences in your user profile. Server addresses and upload keys live in `%LOCALAPPDATA%\Skrinsut\cloud.ini`. Turn off **Start Skrinsut at sign-in** before moving the EXE.
+
+**Taking Skrinsut with you?** Exit the tray app first. Put the EXE in a writable folder and create an empty `Skrinsut.portable` file beside it, or launch `Skrinsut.exe --portable`. This starts a separate profile in `SkrinsutData` beside the EXE. Add your servers there once. Startup at sign-in is disabled in this mode.
+
+Upload keys are stored in plain text. Keep `cloud.ini`, downloaded settings and your portable data folder private.
 
 ## Build
 
-On Windows, install stable Rust with the MSVC toolchain and the Visual Studio C++ build tools. Run `.\build.ps1 -Check` in PowerShell. The executable is written to `dist\Skrinsut.exe`.
+On Windows, install stable Rust with the MSVC toolchain and the Visual Studio C++ build tools. Run `.\build.ps1 -Check` in PowerShell. The build writes `dist\Skrinsut.exe`. The [cloud setup guide](cloud/README.md) covers Docker and Node.js.
 
-[MIT license](LICENSE)
+[MIT license](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.txt) · [Geist](https://github.com/vercel/geist-font)

@@ -1,6 +1,6 @@
 use crate::{
     session::pointer,
-    shortcut::{self, Shortcut, FALLBACKS},
+    shortcut::{Shortcut, FALLBACKS},
     wide,
 };
 use std::{
@@ -19,14 +19,43 @@ pub const BEGIN: u32 = WM_APP + 2;
 pub const EXIT: u32 = WM_APP + 3;
 const CONFIG: &str = r"Software\Skrinsut";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+use crate::prefs;
+type Keys = [Option<Shortcut>; 4];
+const KEY_NAMES: [&str; 4] = ["Shortcut", "DesktopKey", "WindowKey", "PickerKey"];
 thread_local! {
- static KEY:Cell<Option<Shortcut>>=const{Cell::new(None)};
- static REGION_ID:Cell<i32>=const{Cell::new(1)};
- static FULL:Cell<bool>=const{Cell::new(false)};
- static WINDOW:Cell<bool>=const{Cell::new(false)};
- static PICKER:Cell<bool>=const{Cell::new(false)};
+    static KEYS:Cell<Keys>=const{Cell::new([None;4])};
+    static IDS:Cell<[i32;4]>=const{Cell::new([1,2,3,4])};
+}
+pub fn setting(name: &str) -> String {
+    read(CONFIG, name)
+}
+pub fn store(name: &str, value: &str) -> bool {
+    set_value(CONFIG, name, value)
+}
+pub fn windows_light() -> bool {
+    unsafe {
+        let mut value = 0u32;
+        let mut bytes = 4;
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").as_ptr(),
+            wide("AppsUseLightTheme").as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&mut value as *mut u32).cast(),
+            &mut bytes,
+        ) == 0
+            && value != 0
+    }
 }
 fn read(key: &str, value: &str) -> String {
+    if let Some(dir) = prefs::portable() {
+        return if key == CONFIG {
+            prefs::local_read(dir, value)
+        } else {
+            String::new()
+        };
+    }
     unsafe {
         let mut data = [0u16; 2048];
         let mut bytes = std::mem::size_of_val(&data) as u32;
@@ -58,10 +87,138 @@ fn write(key: &str, value: &str, text: &str) -> bool {
         ) == 0
     }
 }
+pub fn notifications() -> bool {
+    read(CONFIG, "UploadNotifications") != "off"
+}
+pub fn auto_copy() -> bool {
+    read(CONFIG, "AutoCopyLink") != "off"
+}
+pub fn auto_close() -> bool {
+    read(CONFIG, "AutoCloseUpload") != "off"
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Preferences {
+    pub startup: bool,
+    pub notifications: bool,
+    pub copy: bool,
+    pub close: bool,
+    pub keys: Keys,
+    pub options: prefs::Options,
+    pub folder: String,
+}
+impl Preferences {
+    pub fn load() -> Self {
+        Self {
+            startup: !read(RUN, "Skrinsut").is_empty(),
+            notifications: notifications(),
+            copy: auto_copy(),
+            close: auto_close(),
+            keys: KEYS.get(),
+            options: prefs::get(),
+            folder: setting("Folder"),
+        }
+    }
+}
+fn set_value(path: &str, name: &str, value: &str) -> bool {
+    if let Some(dir) = prefs::portable() {
+        return path == CONFIG && prefs::local_write(dir, name, value);
+    }
+    if value.is_empty() {
+        unsafe {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(path).as_ptr(), wide(name).as_ptr()) == 0
+        }
+    } else {
+        write(path, name, value)
+    }
+}
+
+// Reserve a new shortcut before touching persistent settings. If another
+// setting or the server file fails, roll back the registry writes as well.
+pub fn apply(
+    hwnd: HWND,
+    old: &Preferences,
+    new: &Preferences,
+    save_profiles: impl FnOnce() -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    let mut changes = Vec::new();
+    if old.startup != new.startup {
+        let value = if new.startup {
+            let exe = std::env::current_exe().map_err(|_| "Cannot find the executable.")?;
+            format!("\"{}\" --tray", exe.display())
+        } else {
+            String::new()
+        };
+        changes.push((RUN, "Skrinsut", value));
+    }
+    for (name, from, to) in [
+        ("UploadNotifications", old.notifications, new.notifications),
+        ("AutoCopyLink", old.copy, new.copy),
+        ("AutoCloseUpload", old.close, new.close),
+    ] {
+        if from != to {
+            changes.push((CONFIG, name, if to { "on" } else { "off" }.to_owned()));
+        }
+    }
+    for (name, value) in new.options.changes(old.options) {
+        changes.push((CONFIG, name, value));
+    }
+    if new.folder != old.folder {
+        changes.push((CONFIG, "Folder", new.folder.clone()));
+    }
+    for (i, key) in new.keys.iter().enumerate() {
+        if let Some(k) = key.filter(|_| old.keys[i] != new.keys[i]) {
+            changes.push((CONFIG, KEY_NAMES[i], k.encode()));
+        }
+    }
+    if old.options.region && !new.options.region {
+        changes.push((CONFIG, "LastRegion", String::new()));
+    }
+    if old.options.tools && !new.options.tools {
+        changes.push((CONFIG, "LastTool", String::new()));
+    }
+    let save = || {
+        let mut previous = Vec::new();
+        let result = changes
+            .iter()
+            .try_for_each(|&(path, name, ref value)| {
+                let before = read(path, name);
+                if before == *value {
+                    return Ok(());
+                }
+                if !set_value(path, name, value) {
+                    return Err("Windows could not save your preferences.");
+                }
+                previous.push((path, name, before));
+                Ok(())
+            })
+            .and_then(|_| save_profiles());
+        if result.is_err() {
+            for (path, name, value) in previous.into_iter().rev() {
+                set_value(path, name, &value);
+            }
+        }
+        result
+    };
+    replace(hwnd, new.keys, save)?;
+    prefs::set(new.options);
+    notify(hwnd, NIM_MODIFY);
+    Ok(())
+}
 pub fn icon() -> HICON {
+    icon_at(0)
+}
+pub fn icon_at(size: i32) -> HICON {
     unsafe {
         // MAKEINTRESOURCEW for the icon group compiled into the executable.
-        let icon = LoadIconW(GetModuleHandleW(null()), std::ptr::without_provenance(1));
+        let icon = LoadImageW(
+            GetModuleHandleW(null()),
+            std::ptr::without_provenance(1),
+            IMAGE_ICON,
+            size,
+            size,
+            LR_SHARED | LR_DEFAULTSIZE,
+        );
         if icon.is_null() {
             LoadIconW(null_mut(), IDI_APPLICATION)
         } else {
@@ -80,15 +237,20 @@ pub fn notify(hwnd: HWND, op: u32) -> bool {
             hIcon: icon(),
             ..Default::default()
         };
-        let label = KEY
-            .get()
-            .map_or_else(|| "Click to capture".into(), Shortcut::label);
+        let label = KEYS.get()[0].map_or_else(|| "Click to capture".into(), Shortcut::label);
         let tip = wide(&format!("Skrinsut ({label})"));
         data.szTip[..tip.len()].copy_from_slice(&tip);
         Shell_NotifyIconW(op, &data) != 0
     }
 }
+pub fn feedback(hwnd: HWND, msg: &str) {
+    let owner = unsafe { FindWindowW(wide("Skrinsut.Capture.v1").as_ptr(), null()) };
+    balloon(if owner.is_null() { hwnd } else { owner }, "Skrinsut", msg)
+}
 pub fn notice(hwnd: HWND, msg: &str) {
+    balloon(hwnd, "Skrinsut Cloud", msg)
+}
+fn balloon(hwnd: HWND, title: &str, msg: &str) {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -97,7 +259,7 @@ pub fn notice(hwnd: HWND, msg: &str) {
         dwInfoFlags: NIIF_INFO,
         ..Default::default()
     };
-    let title = wide("Skrinsut Cloud");
+    let title = wide(title);
     data.szInfoTitle[..title.len()].copy_from_slice(&title);
     for (dest, c) in data.szInfo.iter_mut().take(255).zip(msg.encode_utf16()) {
         *dest = c
@@ -107,61 +269,86 @@ pub fn notice(hwnd: HWND, msg: &str) {
     }
 }
 pub fn hotkey_mode(id: usize) -> Option<usize> {
-    match id {
-        2..=4 => Some(id),
-        _ if id == REGION_ID.get() as usize && KEY.get().is_some() => Some(1),
-        _ => None,
-    }
+    let keys = KEYS.get();
+    IDS.get()
+        .iter()
+        .enumerate()
+        .position(|(i, &n)| keys[i].is_some() && n as usize == id)
+        .map(|i| i + 1)
 }
 fn register(hwnd: HWND, id: i32, key: Shortcut) -> bool {
     unsafe { RegisterHotKey(hwnd, id, key.modifiers | MOD_NOREPEAT, key.key.into()) != 0 }
 }
-// Keep the current binding live until Windows accepts the new one and the
-// registry write succeeds. Use distinct IDs so cleanup never removes both.
-pub fn change_shortcut(hwnd: HWND, key: Shortcut) -> Result<(), &'static str> {
-    replace(hwnd, key, || write(CONFIG, "Shortcut", &key.encode()))?;
-    notify(hwnd, NIM_MODIFY);
-    Ok(())
-}
-fn replace(hwnd: HWND, key: Shortcut, persist: impl FnOnce() -> bool) -> Result<(), &'static str> {
-    let old = REGION_ID.get();
-    let next = if old == 1 { 5 } else { 1 };
-    let changed = KEY.get() != Some(key);
-    if changed && !register(hwnd, next, key) {
-        return Err("Shortcut unavailable. Try a different combination.");
-    }
-    if !persist() {
-        if changed {
-            unsafe {
-                UnregisterHotKey(hwnd, next);
+// Keep existing registrations while validating a whole batch, including
+// swaps. A shortcut already owned by Skrinsut only needs a new action.
+fn replace(
+    hwnd: HWND,
+    keys: Keys,
+    persist: impl FnOnce() -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    let old = KEYS.get();
+    let ids = IDS.get();
+    let mut next = [0; 4];
+    let mut added = Vec::new();
+    let result = (|| {
+        for (i, key) in keys.iter().enumerate() {
+            if key.is_none() {
+                continue;
+            }
+            if keys[..i].contains(key) {
+                return Err("Choose a different shortcut for each action.");
+            }
+            if let Some(j) = old.iter().position(|k| k == key) {
+                next[i] = ids[j];
+            } else {
+                let id = (1..=8)
+                    .find(|id| !ids.contains(id) && !added.contains(id))
+                    .unwrap();
+                if !register(hwnd, id, key.unwrap()) {
+                    return Err("Shortcut unavailable. Try a different combination.");
+                }
+                next[i] = id;
+                added.push(id);
             }
         }
-        return Err("Could not save the shortcut. Your old setting is unchanged.");
-    }
-    if changed {
-        if KEY.get().is_some() {
+        persist()
+    })();
+    if let Err(e) = result {
+        for id in added {
             unsafe {
-                UnregisterHotKey(hwnd, old);
+                UnregisterHotKey(hwnd, id);
             }
         }
-        REGION_ID.set(next);
-        KEY.set(Some(key));
+        return Err(e);
     }
+    for (i, id) in ids.into_iter().enumerate() {
+        if old[i].is_some() && !next.contains(&id) {
+            unsafe {
+                UnregisterHotKey(hwnd, id);
+            }
+        }
+    }
+    IDS.set(next);
+    KEYS.set(keys);
     Ok(())
 }
 pub fn init(hwnd: HWND) {
-    let preferred = Shortcut::parse(&read(CONFIG, "Shortcut"));
-    unsafe {
-        FULL.set(RegisterHotKey(hwnd, 2, MOD_SHIFT | MOD_NOREPEAT, VK_SNAPSHOT.into()) != 0);
-        WINDOW.set(RegisterHotKey(hwnd, 3, MOD_ALT | MOD_NOREPEAT, VK_SNAPSHOT.into()) != 0);
-        PICKER.set(RegisterHotKey(hwnd, 4, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_I.into()) != 0);
-    }
-    KEY.set(
-        preferred
+    let mut keys = [None; 4];
+    let ids = [1, 2, 3, 4];
+    let saved = KEY_NAMES.map(|name| Shortcut::parse(&setting(name)));
+    for i in [1, 2, 3, 0] {
+        let candidates = if i == 0 {
+            &FALLBACKS[..]
+        } else {
+            &crate::shortcut::DEFAULTS[i..=i]
+        };
+        keys[i] = saved[i]
             .into_iter()
-            .chain(FALLBACKS)
-            .find(|&key| register(hwnd, REGION_ID.get(), key)),
-    );
+            .chain(candidates.iter().copied())
+            .find(|&key| !keys.contains(&Some(key)) && register(hwnd, ids[i], key));
+    }
+    IDS.set(ids);
+    KEYS.set(keys);
     if !notify(hwnd, NIM_ADD) {
         crate::error(
             hwnd,
@@ -171,7 +358,7 @@ pub fn init(hwnd: HWND) {
 }
 pub fn close(hwnd: HWND) {
     unsafe {
-        for id in [REGION_ID.get(), 2, 3, 4] {
+        for id in IDS.get().into_iter().filter(|&id| id != 0) {
             UnregisterHotKey(hwnd, id);
         }
         notify(hwnd, NIM_DELETE);
@@ -180,47 +367,30 @@ pub fn close(hwnd: HWND) {
 pub fn menu(hwnd: HWND) {
     unsafe {
         let m = CreatePopupMenu();
-        let check = |on: bool| if on { MF_CHECKED } else { 0 };
-        let hotkey = KEY
-            .get()
-            .map_or_else(|| "Tray only".into(), Shortcut::label)
-            .replace('&', "&&");
-        AppendMenuW(
-            m,
-            MF_STRING,
-            1,
-            wide(&format!("Capture region\t{hotkey}")).as_ptr(),
-        );
-        AppendMenuW(
-            m,
-            MF_STRING,
-            2,
-            wide(if FULL.get() {
-                "Entire desktop\tShift + Print Screen"
-            } else {
-                "Entire desktop"
-            })
-            .as_ptr(),
-        );
-        if WINDOW.get() {
+        for (i, (label, id)) in [
+            ("Capture region", 1),
+            ("Entire desktop", 2),
+            ("Active window", 0),
+            ("Pick a color", 6),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let key = KEYS.get()[i];
+            if id == 0 && key.is_none() {
+                continue;
+            }
+            let text = key.map_or_else(
+                || label.to_owned(),
+                |k| format!("{label}\t{}", k.label().replace('&', "&&")),
+            );
             AppendMenuW(
                 m,
-                MF_DISABLED,
-                0,
-                wide("Active window\tAlt + Print Screen").as_ptr(),
+                if id == 0 { MF_DISABLED } else { MF_STRING },
+                id,
+                wide(&text).as_ptr(),
             );
         }
-        AppendMenuW(
-            m,
-            MF_STRING,
-            6,
-            wide(if PICKER.get() {
-                "Pick a color\tCtrl + Alt + I"
-            } else {
-                "Pick a color"
-            })
-            .as_ptr(),
-        );
         let recent = crate::color::recent();
         if !recent.is_empty() {
             let colors = CreatePopupMenu();
@@ -248,49 +418,14 @@ pub fn menu(hwnd: HWND) {
                 wide(&format!("Close all pins ({})", crate::pin::count())).as_ptr(),
             );
         }
-        AppendMenuW(
-            m,
-            MF_STRING,
-            10,
-            wide("Change capture shortcut...").as_ptr(),
-        );
-        let cloud = CreatePopupMenu();
-        AppendMenuW(cloud, MF_STRING, 30, wide("Open gallery").as_ptr());
-        AppendMenuW(
-            cloud,
-            MF_STRING
-                | if crate::cloud::has_link() {
-                    0
-                } else {
-                    MF_GRAYED
-                },
-            31,
-            wide("Copy last share link").as_ptr(),
-        );
-        AppendMenuW(cloud, MF_SEPARATOR, 0, null());
-        AppendMenuW(
-            cloud,
-            MF_STRING,
-            32,
-            wide("Import server settings...").as_ptr(),
-        );
-        let ttl = crate::cloud::lifetime();
-        for (i, (expiry, label)) in crate::cloud::OPTIONS.iter().enumerate() {
-            AppendMenuW(
-                cloud,
-                MF_STRING | check(ttl == *expiry) | if ttl.is_empty() { MF_GRAYED } else { 0 },
-                40 + i,
-                wide(label).as_ptr(),
-            );
+        let profiles = crate::cloud::Profiles::load();
+        if profiles.as_ref().is_ok_and(|p| p.active().is_some()) {
+            AppendMenuW(m, MF_STRING, 30, wide("Open gallery").as_ptr());
         }
-        AppendMenuW(m, MF_POPUP, cloud as usize, wide("Skrinsut Cloud").as_ptr());
-        let startup = !read(RUN, "Skrinsut").is_empty();
-        AppendMenuW(
-            m,
-            MF_STRING | check(startup),
-            4,
-            wide("Start at sign-in").as_ptr(),
-        );
+        if crate::cloud::has_link() {
+            AppendMenuW(m, MF_STRING, 31, wide("Copy last share link").as_ptr());
+        }
+        AppendMenuW(m, MF_STRING, 10, wide("Settings").as_ptr());
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         AppendMenuW(m, MF_STRING, 5, wide("Exit Skrinsut").as_ptr());
         SetForegroundWindow(hwnd);
@@ -307,7 +442,16 @@ pub fn menu(hwnd: HWND) {
         DestroyMenu(m);
         PostMessageW(hwnd, WM_NULL, 0, 0);
         match result {
-            30..=32 | 40..=44 => crate::cloud::menu(hwnd, result),
+            30 | 31 => {
+                let result = if result == 30 {
+                    profiles.and_then(|p| p.open_gallery(hwnd))
+                } else {
+                    crate::cloud::copy_last(hwnd)
+                };
+                if let Err(msg) = result {
+                    crate::error(hwnd, msg);
+                }
+            }
             7 => crate::pin::close_all(),
             6 => {
                 PostMessageW(hwnd, BEGIN, 4, 0);
@@ -322,26 +466,13 @@ pub fn menu(hwnd: HWND) {
             1 | 2 => {
                 PostMessageW(hwnd, BEGIN, result as usize, 0);
             }
-            4 => {
-                let ok = if startup {
-                    RegDeleteKeyValueW(
-                        HKEY_CURRENT_USER,
-                        wide(RUN).as_ptr(),
-                        wide("Skrinsut").as_ptr(),
-                    ) == 0
-                } else {
-                    std::env::current_exe().is_ok_and(|path| {
-                        write(RUN, "Skrinsut", &format!("\"{}\" --tray", path.display()))
-                    })
-                };
-                if !ok {
-                    crate::error(hwnd, "Windows could not change the startup setting.")
-                }
-            }
             5 => {
                 PostMessageW(hwnd, EXIT, 0, 0);
             }
-            10 => shortcut::open(hwnd, KEY.get(), Shortcut::parse(&read(CONFIG, "Shortcut"))),
+            10 => {
+                crate::settings::open(hwnd);
+                crate::with_session(|s| s.update_destination());
+            }
             _ => (),
         }
     }
@@ -376,25 +507,21 @@ mod tests {
             };
             let b = Shortcut { key: VK_F23, ..a };
             assert!(register(hwnd, 1, a));
-            KEY.set(Some(a));
+            let initial = [Some(a), None, None, None];
+            KEYS.set(initial);
+            IDS.set([1, 2, 3, 4]);
             assert!(register(hwnd, 2, b));
-            assert!(replace(hwnd, b, || panic!("Busy hotkey must not be saved")).is_err());
-            assert_eq!(KEY.get(), Some(a));
+            let pair = [Some(a), Some(b), None, None];
+            assert!(replace(hwnd, pair, || panic!("busy")).is_err());
             assert_ne!(UnregisterHotKey(hwnd, 2), 0);
-            assert!(replace(hwnd, b, || false).is_err());
-            assert!(!register(hwnd, 3, a));
-            assert!(replace(hwnd, b, || true).is_ok());
-            assert_eq!(KEY.get(), Some(b));
-            assert_eq!(hotkey_mode(5), Some(1));
-            assert_eq!(hotkey_mode(1), None);
-            assert!(replace(hwnd, a, || true).is_ok());
+            assert!(replace(hwnd, pair, || Err("Save failed")).is_err());
+            assert_eq!(KEYS.get(), initial);
+            assert!(replace(hwnd, pair, || Ok(())).is_ok());
             assert_eq!(hotkey_mode(1), Some(1));
-            assert_eq!(hotkey_mode(5), None);
-            assert_eq!(hotkey_mode(2), Some(2));
-            assert_eq!(hotkey_mode(3), Some(3));
-            assert_eq!(hotkey_mode(4), Some(4));
-            assert_ne!(UnregisterHotKey(hwnd, 1), 0);
-            KEY.set(None);
+            assert!(replace(hwnd, [Some(a), Some(a), None, None], || Ok(())).is_err());
+            assert!(replace(hwnd, [Some(b), Some(a), None, None], || Ok(())).is_ok());
+            assert_eq!(hotkey_mode(1), Some(2));
+            replace(hwnd, [None; 4], || Ok(())).unwrap();
             DestroyWindow(hwnd);
         }
     }

@@ -140,7 +140,7 @@ $('connect').onclick = guard(async () => {
     return toast('Create or enable an upload key first.')
   }
   popup(
-    '<div class="pad"><h2>Connect desktop</h2><p>Upload directly from the Skrinsut capture toolbar.</p><ol><li>Download your settings file below.</li><li>Right-click the Skrinsut tray icon and choose <strong>Skrinsut Cloud, Import server settings</strong>.</li><li>Select the file and confirm the server address. Press <kbd>Ctrl</kbd> <kbd>D</kbd> in a capture to upload.</li></ol><small>This file contains your private upload key. Delete the downloaded copy after importing.</small><div class="actions"><button class="primary" id="config">' +
+    '<div class="pad"><h2>Connect desktop</h2><p>Upload directly from the Skrinsut capture toolbar.</p><ol><li>Download your settings file below.</li><li>Right-click the Skrinsut tray icon and choose <strong>Settings → Cloud → Import file</strong>.</li><li>Select the file and confirm the server address. Click <strong>Save</strong> and then <strong>OK</strong>. Press <kbd>Ctrl</kbd> <kbd>D</kbd> in a capture to upload.</li></ol><small>This file contains your private upload key. Delete the downloaded copy after importing.</small><div class="actions"><button class="primary" id="config">' +
       icon('download') +
       'Download settings</button></div></div>',
   )
@@ -340,9 +340,9 @@ function viewer(item) {
     item.expires ? ['Expires ' + date(item.expires), false] : null,
   ].filter(Boolean)
   $('info').replaceChildren(
-    ...parts.map(([text, mono]) => {
+    ...parts.map(([text, numeric]) => {
       const span = document.createElement('span')
-      if (mono) span.className = 'mono'
+      if (numeric) span.className = 'numeric'
       span.textContent = text
       return span
     }),
@@ -582,7 +582,7 @@ function keyDialog(key) {
       if (!updated || !modal.open) return
       if (offerDownload && activeKey(updated)) {
         popup(
-          `<div class="pad"><h2>Settings ready</h2><p id="recipient"></p><p>Import the file from the tray menu under Skrinsut Cloud, Import server settings. Anyone with the file can upload.</p><div class="actions"><button class="primary" id="readyDownload">${icon('download')}Download settings</button><button id="done">Done</button></div></div>`,
+          `<div class="pad"><h2>Settings ready</h2><p id="recipient"></p><p>Import the file from the tray menu under Settings → Cloud → Import file. Anyone with the file can upload.</p><div class="actions"><button class="primary" id="readyDownload">${icon('download')}Download settings</button><button id="done">Done</button></div></div>`,
         )
         $('recipient').textContent = 'Send Cloud.skrinsut privately to ' + updated.name + '.'
         $('readyDownload').onclick = guard(() => downloadKey('keys/' + result.id + '/config'))

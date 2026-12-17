@@ -18,10 +18,12 @@ const mime = {
   'index.html': 'text/html',
   'app.js': 'text/javascript',
   'style.css': 'text/css',
+  'Geist.woff2': 'font/woff2',
+  'Geist-OFL.txt': 'text/plain',
   'mark.svg': 'image/svg+xml',
 }
 const assets = Object.fromEntries(
-  Object.keys(mime).map((k) => [k, readFileSync(join(root, 'web', k), 'utf8')]),
+  Object.keys(mime).map((k) => [k, readFileSync(join(root, 'web', k), k.endsWith('.woff2') ? null : 'utf8')]),
 )
 const safe = (a, b) => {
   const x = Buffer.from(a),
@@ -120,6 +122,12 @@ export function createCloud({ dir, origin, admin, upload }) {
       passwordJobs--
     }
   }
+  async function makePassword(password) {
+    if (typeof password !== 'string' || password.length < 8 || password.length > 200)
+      fail(400, 'Use a password of 8 to 200 characters.')
+    const salt = secret(16)
+    return salt + '.' + (await passwordHash(password, salt))
+  }
   const sign = (text) => createHmac('sha256', ownerKey).update(text).digest('base64url')
   const server = createServer({ requestTimeout: 45000, headersTimeout: 10000 }, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store')
@@ -128,7 +136,7 @@ export function createCloud({ dir, origin, admin, upload }) {
     res.setHeader('Referrer-Policy', 'no-referrer')
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     )
     const send = (code, data, type = 'application/json') => {
       res.writeHead(code, { 'Content-Type': type })
@@ -162,7 +170,7 @@ export function createCloud({ dir, origin, admin, upload }) {
         fail(403, 'Invalid request origin.')
       const file = path.slice(1)
       if (read && file !== 'index.html' && Object.hasOwn(assets, file))
-        return send(200, assets[file], mime[file] + '; charset=utf-8')
+        return send(200, assets[file], mime[file] + (mime[file].startsWith('text/') ? '; charset=utf-8' : ''))
       const page = (tags = '', status = 200) =>
         send(status, assets['index.html'].replace('<!--meta-->', tags), 'text/html; charset=utf-8')
       if (read && path === '/') return page()
@@ -206,15 +214,30 @@ export function createCloud({ dir, origin, admin, upload }) {
         res.setHeader('Content-Disposition', 'attachment; filename="Cloud.skrinsut"')
         return send(200, config, 'text/plain')
       }
-      if (path === '/api/images' && method === 'POST') {
+      const protectedUpload = path === '/api/images/protected'
+      if ((path === '/api/images' || protectedUpload) && method === 'POST') {
         if (!owner && !bearer) fail(401, 'A valid upload key is required.')
-        if (!['image/png', 'image/jpeg', 'image/webp'].includes(req.headers['content-type']))
+        const formats = protectedUpload
+          ? ['application/vnd.skrinsut.protected']
+          : ['image/png', 'image/jpeg', 'image/webp']
+        if (!formats.includes(req.headers['content-type']))
           fail(415, 'Choose a PNG, JPEG or WebP image.')
         const expires = expiry(q.get('expiry') || 'never')
         if (inFlight >= 3) fail(503, 'The server is busy. Retry shortly.')
         inFlight++
         try {
-          const bytes = await body(req, MAX)
+          let bytes = await body(req, MAX)
+          let pass = null
+          if (protectedUpload) {
+            // UTF-8 password, one newline, then the original PNG. Never put
+            // the password in the URL, a request header or the gallery title.
+            const end = bytes.indexOf(10)
+            if (end < 8 || end > 800) fail(400, 'Invalid protected upload.')
+            const password = bytes.toString('utf8', 0, end)
+            if (!Buffer.from(password).equals(bytes.subarray(0, end))) fail(400, 'Invalid password.')
+            bytes = bytes.subarray(end + 1)
+            pass = await makePassword(password)
+          }
           if (!(
             bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ||
             (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) ||
@@ -244,8 +267,8 @@ export function createCloud({ dir, origin, admin, upload }) {
           )
           keys.store(req.headers.authorization, bearer || 'web', id, png.length + thumb.length, () =>
             db
-              .prepare('INSERT INTO shots VALUES(?,?,?,?,NULL,?,?,?,?,?)')
-              .run(id, name, created, expires, info.width, info.height, png.length, png, thumb),
+              .prepare('INSERT INTO shots VALUES(?,?,?,?,?,?,?,?,?,?)')
+              .run(id, name, created, expires, pass, info.width, info.height, png.length, png, thumb),
           )
           if (req.headers.accept === 'text/plain') return send(201, id, 'text/plain')
           return send(201, { id, url: origin + '/s/' + id, direct: origin + '/i/' + id + '.png', expires })
@@ -345,12 +368,7 @@ export function createCloud({ dir, origin, admin, upload }) {
         const expires = data.expiry === undefined ? row.expires : expiry(data.expiry)
         let next = pass
         if (data.password === null) next = null
-        else if (data.password !== undefined) {
-          if (typeof data.password !== 'string' || data.password.length < 8 || data.password.length > 200)
-            fail(400, 'Use a password of 8 to 200 characters.')
-          const salt = secret(16)
-          next = salt + '.' + (await passwordHash(data.password, salt))
-        }
+        else if (data.password !== undefined) next = await makePassword(data.password)
         db.prepare('UPDATE shots SET title=?,expires=?,pass=? WHERE id=?').run(
           title(data.title ?? row.title),
           expires,

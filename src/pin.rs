@@ -156,7 +156,7 @@ impl Pin {
             AppendMenuW(m, MF_GRAYED, 0, wide(&status).as_ptr());
             for (id, title) in [
                 (1, "Copy image\tCtrl+C"),
-                (2, "Save PNG\tCtrl+S"),
+                (2, "Save image\tCtrl+S"),
                 (3, "Reset view\t0"),
                 (4, "Close pin\tEsc"),
             ] {
@@ -187,12 +187,16 @@ impl Pin {
                 });
                 if !copied {
                     error(hwnd, "Could not copy the pinned image.")
+                } else {
+                    crate::feedback(hwnd, true)
                 }
             }
             2 => {
                 self.busy.set(true);
-                if let Err(msg) = session::save_dialog(hwnd, &self.image) {
-                    error(hwnd, msg)
+                match session::save_dialog(hwnd, &self.image) {
+                    Ok(true) => crate::feedback(hwnd, false),
+                    Ok(false) => (),
+                    Err(msg) => error(hwnd, msg),
                 }
                 self.busy.set(false);
             }

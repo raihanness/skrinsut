@@ -1,26 +1,14 @@
 //! Region capture uses a global Windows hotkey. Recording only reads messages
 //! delivered to the settings window, with no background keyboard hook.
-use crate::{
-    editor::rect,
-    graphics::{Canvas, Surface},
-    session::{down, pointer},
-    tray, wide, MODAL,
-};
+use crate::{dialog::*, editor::rect, session::down};
 use std::{
     cell::Cell,
-    mem::size_of,
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    System::LibraryLoader::GetModuleHandleW,
-    UI::{
-        Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED},
-        HiDpi::*,
-        Input::KeyboardAndMouse::*,
-        WindowsAndMessaging::*,
-    },
+    UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +23,12 @@ pub const FALLBACKS: [Shortcut; 4] = [
     Shortcut::new(MOD_CONTROL | MOD_SHIFT, VK_F12),
     Shortcut::new(MOD_CONTROL | MOD_ALT, VK_S),
     Shortcut::new(MOD_CONTROL | MOD_SHIFT, VK_4),
+];
+pub const DEFAULTS: [Shortcut; 4] = [
+    FALLBACKS[0],
+    Shortcut::new(MOD_SHIFT, VK_SNAPSHOT),
+    Shortcut::new(MOD_ALT, VK_SNAPSHOT),
+    Shortcut::new(MOD_CONTROL | MOD_ALT, VK_I),
 ];
 const MASK: u32 = MOD_CONTROL | MOD_SHIFT | MOD_ALT | MOD_WIN;
 
@@ -136,28 +130,16 @@ const RESET: i32 = 3;
 const BUTTONS: [(i32, &str, i32, i32); 3] = [
     (IDOK, "Save", 348, 92),
     (IDCANCEL, "Cancel", 252, 88),
-    (RESET, "Use Print Screen", 24, 148),
+    (RESET, "Use default", 24, 148),
 ];
-const BACK: u32 = 0xff141416;
-const WELL: u32 = 0xff0f0f11;
-const RAISED: u32 = 0xff222226;
-const RAISED_DOWN: u32 = 0xff2f2f35;
-const BORDER_ACTIVE: u32 = 0xff4c4c56;
-const DIVIDER: u32 = 0xff26262c;
-const PRIMARY: u32 = 0xffededef;
-const PRIMARY_DOWN: u32 = 0xffd4d4d8;
-const PRIMARY_INK: u32 = 0xff111113;
-const INK: u32 = 0xffededef;
-const SECONDARY: u32 = 0xffa1a1aa;
-const WARN: u32 = 0xffe0a54b;
-const ERROR: u32 = 0xffe5585d;
-
 #[derive(Clone, Copy, Default)]
 struct Recorder {
     active: Option<Shortcut>,
     pending: Option<Shortcut>,
     error: Option<&'static str>,
     preview: u32,
+    accepted: bool,
+    index: usize,
 }
 thread_local! { static STATE:Cell<Recorder>=Cell::new(Recorder::default()); }
 
@@ -171,19 +153,6 @@ fn select(hwnd: HWND, key: Shortcut) {
     unsafe {
         SetFocus(hwnd);
         InvalidateRect(hwnd, null(), 0);
-    }
-}
-
-fn draw(dc: HDC, r: RECT, render: impl FnOnce(&Canvas)) {
-    if let Some(surface) = Surface::new(r.right, r.bottom) {
-        if let Some(canvas) = Canvas::new(&surface) {
-            canvas.fill(rect(0, 0, r.right, r.bottom), BACK);
-            render(&canvas);
-            drop(canvas);
-            unsafe {
-                BitBlt(dc, 0, 0, r.right, r.bottom, surface.dc, 0, 0, SRCCOPY);
-            }
-        }
     }
 }
 
@@ -202,7 +171,7 @@ fn paint(hwnd: HWND, dc: HDC, bounds: RECT) {
         state.pending.map(Shortcut::label)
     };
     let (hint, color) = if let Some(error) = state.error {
-        (error, ERROR)
+        (error, DANGER)
     } else if state.pending.is_some_and(Shortcut::typing_key) {
         ("Triggers captures while typing", WARN)
     } else {
@@ -214,7 +183,12 @@ fn paint(hwnd: HWND, dc: HDC, bounds: RECT) {
     draw(dc, bounds, |g| {
         g.ui_text(
             area(24, 20, 416, 28),
-            "Capture shortcut",
+            [
+                "Capture shortcut",
+                "Entire desktop",
+                "Active window",
+                "Pick a color",
+            ][state.index],
             scale(18),
             INK,
             true,
@@ -234,7 +208,7 @@ fn paint(hwnd: HWND, dc: HDC, bounds: RECT) {
             well,
             scale(10),
             if state.error.is_some() {
-                ERROR
+                DANGER
             } else if state.preview != 0 {
                 INK
             } else {
@@ -257,7 +231,7 @@ fn paint(hwnd: HWND, dc: HDC, bounds: RECT) {
                 let y = well.center().y - cap_h / 2;
                 for (i, (part, w)) in parts.iter().zip(widths).enumerate() {
                     if i > 0 {
-                        g.mono(
+                        g.ui_text(
                             rect(x, y, plus_w, cap_h),
                             "+",
                             scale(13),
@@ -271,7 +245,7 @@ fn paint(hwnd: HWND, dc: HDC, bounds: RECT) {
                     x += w;
                 }
             } else {
-                g.mono(area(32, 84, 400, 60), &text, scale(14), INK, false, 1);
+                g.ui_text(area(32, 84, 400, 60), &text, scale(14), INK, false, 1);
             }
         } else {
             g.ui_text(
@@ -308,62 +282,24 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             EndPaint(hwnd, &ps);
         }
         WM_DRAWITEM if (1..=3).contains(&w) && l != 0 => {
-            let item = &*(l as *const DRAWITEMSTRUCT);
-            let r = item.rcItem;
-            let dpi = GetDpiForWindow(hwnd) as f32 / 96.;
-            let size = |n: i32| (n as f32 * dpi).round() as i32;
-            let focus = item.itemState & ODS_FOCUS != 0;
-            let pressed = item.itemState & ODS_SELECTED != 0;
-            let primary = w == IDOK as usize;
-            draw(item.hDC, r, |g| {
-                let bg = match (primary, pressed) {
-                    (true, true) => PRIMARY_DOWN,
-                    (true, false) => PRIMARY,
-                    (false, true) => RAISED_DOWN,
-                    (false, false) => RAISED,
-                };
-                let pad = size(3);
-                if focus {
-                    g.stroke_round(
-                        rect(1, 1, r.right - 2, r.bottom - 2),
-                        size(10),
-                        INK,
-                        (1.5 * dpi).max(1.),
-                    );
-                }
-                let inner = rect(pad, pad, r.right - pad * 2, r.bottom - pad * 2);
-                g.round(inner, size(8), bg);
-                if !primary {
-                    g.stroke_round(inner, size(8), BORDER_ACTIVE, (1. * dpi).max(1.));
-                }
-                g.ui_text(
-                    inner,
-                    BUTTONS[w - 1].1,
-                    size(13),
-                    if primary { PRIMARY_INK } else { INK },
-                    primary,
-                    1,
-                );
-            });
+            button(hwnd, w, l, BUTTONS[w - 1].1);
             return 1;
         }
         WM_COMMAND => match w as u16 as i32 {
-            RESET => select(hwnd, FALLBACKS[0]),
+            RESET => select(hwnd, DEFAULTS[STATE.get().index]),
             IDCANCEL => {
                 DestroyWindow(hwnd);
             }
             IDOK => {
                 let mut state = STATE.get();
-                let result = state
-                    .pending
-                    .ok_or("Press a key before saving.")
-                    .and_then(|k| tray::change_shortcut(GetWindow(hwnd, GW_OWNER), k));
-                if let Err(e) = result {
-                    state.error = Some(e);
+                if state.pending.is_none() {
+                    state.error = Some("Press a key before saving.");
                     STATE.set(state);
                     SetFocus(hwnd);
                     InvalidateRect(hwnd, null(), 0);
                 } else {
+                    state.accepted = true;
+                    STATE.set(state);
                     DestroyWindow(hwnd);
                 }
             }
@@ -469,97 +405,35 @@ unsafe fn record(hwnd: HWND, msg: &MSG) -> bool {
 }
 
 unsafe fn create(owner: HWND) -> Option<HWND> {
-    let name = wide("Skrinsut.Shortcut.v1");
-    let module = GetModuleHandleW(null());
-    let class = WNDCLASSW {
-        lpfnWndProc: Some(window),
-        hInstance: module,
-        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-        hIcon: tray::icon(),
-        lpszClassName: name.as_ptr(),
-        ..Default::default()
-    };
-    if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
-        return None;
-    }
-    let p = pointer();
-    let mon = MonitorFromPoint(POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST);
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if GetMonitorInfoW(mon, &mut info) == 0 {
-        return None;
-    }
-    let area = info.rcWork;
-    let (mut dpi, mut dy) = (96, 96);
-    GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy);
-    let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-    let mut r = RECT {
-        right: 464 * dpi as i32 / 96,
-        bottom: 264 * dpi as i32 / 96,
-        ..Default::default()
-    };
-    AdjustWindowRectExForDpi(&mut r, style, 0, 0, dpi);
-    let (width, height) = (r.right - r.left, r.bottom - r.top);
-    let hwnd = CreateWindowExW(
-        0,
-        name.as_ptr(),
-        wide("Capture shortcut").as_ptr(),
-        style,
-        (area.left + area.right - width) / 2,
-        (area.top + area.bottom - height) / 2,
-        width,
-        height,
+    let hwnd = crate::dialog::create(
         owner,
-        null_mut(),
-        module,
-        null(),
-    );
-    if hwnd.is_null() {
-        return None;
-    }
-    for (id, label, _, _) in BUTTONS {
-        let button = CreateWindowExW(
-            0,
-            wide("BUTTON").as_ptr(),
-            wide(label).as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
-            0,
-            0,
-            0,
-            0,
-            hwnd,
-            id as HMENU,
-            module,
-            null(),
-        );
-        if button.is_null() {
-            DestroyWindow(hwnd);
-            return None;
-        }
-    }
+        "Skrinsut.Shortcut.v1",
+        "Capture shortcut",
+        Some(window),
+        (464, 264),
+        &BUTTONS,
+    )?;
     layout(hwnd);
     Some(hwnd)
 }
 
-pub fn open(owner: HWND, active: Option<Shortcut>, preferred: Option<Shortcut>) {
+pub fn pick(
+    owner: HWND,
+    index: usize,
+    active: Option<Shortcut>,
+    pending: Option<Shortcut>,
+) -> Option<Shortcut> {
     unsafe {
         let Some(hwnd) = create(owner) else {
             crate::error(owner, "Could not open shortcut settings.");
-            return;
+            return None;
         };
         STATE.set(Recorder {
             active,
-            pending: preferred.or(active),
-            preview: 0,
-            error: if preferred.is_some() && preferred != active {
-                Some("Saved shortcut unavailable. Choose another or retry.")
-            } else {
-                None
-            },
+            pending: pending.or(active),
+            index,
+            ..Default::default()
         });
-        MODAL.set(true);
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
@@ -581,13 +455,19 @@ pub fn open(owner: HWND, active: Option<Shortcut>, preferred: Option<Shortcut>) 
                 DispatchMessageW(&msg);
             }
         }
-        MODAL.set(false);
+        let result = STATE.take();
+        if result.accepted {
+            result.pending
+        } else {
+            None
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{graphics::Surface, wide};
 
     #[test]
     fn read_legacy_and_custom_shortcuts() {

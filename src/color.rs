@@ -202,7 +202,7 @@ impl Loupe {
         let muted = 0xff92929d;
         let stroke_w = (1. * size).max(1.);
         {
-            let Some(g) = Canvas::new(frame) else { return };
+            let Some(g) = Canvas::ui(frame) else { return };
             g.round(
                 rect(card.x, card.y + s(3), card.w, card.h).expand(s(2)),
                 s(14),
@@ -234,7 +234,7 @@ impl Loupe {
                 SRCCOPY,
             );
         }
-        let Some(g) = Canvas::new(frame) else { return };
+        let Some(g) = Canvas::ui(frame) else { return };
         for i in 1..cols {
             g.fill(rect(grid.x + i * cell, grid.y, 1, grid.h), 0x2a000000)
         }
@@ -253,9 +253,9 @@ impl Loupe {
         let y = grid.bottom() + s(10);
         if !self.full {
             let sw = rect(card.x + s(16), y + s(4), s(16), s(16));
-            g.round(sw, s(4), c);
+            g.raw(|| g.round(sw, s(4), c));
             g.stroke_round(sw, s(4), border, stroke_w);
-            g.mono(
+            g.ui_text(
                 rect(
                     sw.right() + s(10),
                     y,
@@ -277,23 +277,23 @@ impl Loupe {
                 g.round(row, s(6), raised);
                 g.stroke_round(row, s(6), active_border, stroke_w);
             }
-            g.mono(
+            g.ui_text(
                 rect(row.x + s(10), row.y, s(40), row.h),
                 name,
-                s(11),
+                s(12),
                 if active == i { ink } else { muted },
                 active == i,
                 0,
             );
             if i == 0 {
                 let sw = rect(row.x + s(56), row.y + s(5), s(22), s(16));
-                g.round(sw, s(4), c);
+                g.raw(|| g.round(sw, s(4), c));
                 g.stroke_round(sw, s(4), border, stroke_w);
             }
-            g.mono(
+            g.ui_text(
                 rect(row.x + s(54), row.y, row.w - s(64), row.h),
                 &value(c, i),
-                s(if i == 0 { 13 } else { 12 }),
+                s(if i == 0 { 14 } else { 13 }),
                 if active == i { ink } else { secondary },
                 active == i,
                 2,
@@ -303,11 +303,11 @@ impl Loupe {
         g.fill(rect(card.x + s(12), foot, card.w - s(24), 1), divider);
         let draw_hint = |x: i32, hy: i32, key: &str, label: &str| {
             let kw = s(key.len() as i32 * 7 + 16);
-            g.keycap(rect(x, hy, kw, s(18)), key, s(10), size);
+            g.keycap(rect(x, hy, kw, s(18)), key, s(11), size);
             g.ui_text(
                 rect(x + kw + s(6), hy, s(56), s(18)),
                 label,
-                s(11),
+                s(12),
                 secondary,
                 false,
                 0,

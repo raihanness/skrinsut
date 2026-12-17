@@ -1,3 +1,12 @@
+@font-face {
+  font-family: Geist;
+  src: url('/Geist.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+code, kbd, pre, samp {
+  font-family: inherit;
+}
 * {
   box-sizing: border-box;
 }
@@ -23,8 +32,7 @@
   --danger: #e5585d;
   --danger-bg: #2c181a;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
-  --font-mono: 'Cascadia Mono', 'Consolas', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: Geist, system-ui, sans-serif;
   font: 14px/1.5 var(--font-sans);
   color: var(--ink);
   background: var(--bg);
@@ -247,7 +255,8 @@ p {
   overflow-wrap: anywhere;
 }
 #stats {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -326,7 +335,8 @@ input::placeholder {
   line-height: 1.8;
 }
 kbd {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
   padding: 2px 6px;
   border-radius: 4px;
@@ -439,7 +449,8 @@ dialog {
   flex-wrap: wrap;
 }
 .meta-size {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-variant-numeric: tabular-nums;
 }
 .meta .icon {
@@ -494,7 +505,8 @@ footer i {
   height: 14px;
 }
 #location {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
 }
 .login {
   margin: 12vh auto;
@@ -633,12 +645,14 @@ dialog.wide {
   border-radius: 4px;
 }
 .readout-hex {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   color: var(--ink);
   font-weight: 500;
 }
 .readout-rgba {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   color: var(--secondary);
 }
 .readout-hint {
@@ -690,8 +704,9 @@ dialog.wide {
   color: var(--muted);
   margin-top: 6px;
 }
-.info-meta .mono {
-  font-family: var(--font-mono);
+.info-meta .numeric {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-variant-numeric: tabular-nums;
   color: var(--secondary);
 }
@@ -786,7 +801,8 @@ dialog.wide {
 }
 .keyRow .total,
 .keyRow [data-label='Storage'] span {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
 }
 .keyRow .row {

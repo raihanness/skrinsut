@@ -46,16 +46,22 @@ Run `npm ci --omit=dev` with Node.js 24 or later. Set `PUBLIC_URL` in the proces
 
 1. Open your public URL and sign in with your owner key. Keep it private.
 2. Choose **Connect desktop → Download settings**.
-3. Right-click the Skrinsut tray icon and choose **Skrinsut Cloud → Import server settings**.
-4. Select `Cloud.skrinsut` and check the server address before confirming. Delete the downloaded copy after import.
+3. Right-click the Skrinsut tray icon and choose **Settings → Cloud → Import file**.
+4. Select `Cloud.skrinsut`, check the address and optionally name the server. Click **Save**, then **OK** to select it. Delete the downloaded copy after import.
 
-The desktop stores an upload-only key in `%LOCALAPPDATA%\Skrinsut\cloud.ini`. Treat both files as credentials. The client accepts HTTPS and local loopback HTTP. If an upload times out, check the gallery before retrying.
+You can also choose **Add server** and enter the server address and its upload key. Use the site root, such as `https://shots.example.com`. HTTP works only on localhost or 127.0.0.1. Keep the owner key out of the desktop app.
+
+Repeat for each server. Choose the **Upload server** in **Settings → Cloud** and click **OK** to switch the destination for **Ctrl+D**. Each profile remembers its own **Link expiry**. **Edit** and **Remove** change the selected profile on this PC. Use the gallery to revoke access.
+
+Right-click Upload to choose another saved server for a single capture. In **Settings → Cloud**, turn on **Ask for a password before each upload** to protect a link as soon as it’s created. This needs Cloud 0.6 or later. Older servers reject the request. The desktop never falls back to an unprotected upload. The gallery owner can still manage the image.
+
+The desktop stores upload keys in plain text in `%LOCALAPPDATA%\Skrinsut\cloud.ini` or `SkrinsutData\cloud.ini` in portable mode. Treat this file and downloaded settings as credentials. If an upload times out, check the gallery before retrying.
 
 ## Invite someone to upload
 
 ![Upload keys showing the storage limit, recent activity and status for each key](../docs/keys.png)
 
-Sign in as the owner, open **Upload keys → Create key**, and give the key a name. Set a storage limit or expiration if you want. Download the settings and send `Cloud.skrinsut` privately. Your friend can import it from the tray menu and use **Ctrl+D** right away. Anyone with a copy can upload and get share links. Only the owner can browse the gallery, edit screenshots or delete them.
+Sign in as the owner, open **Upload keys → Create key**, and give the key a name. Set a storage limit or expiration if you want. Download the settings and send `Cloud.skrinsut` privately. Your friend can import it in **Settings → Cloud** and use **Ctrl+D** right away. Anyone with a copy can upload and get share links. Only the owner can browse the gallery, edit screenshots or delete them.
 
 Use **Manage** to see that key’s screenshots, change its limits or download the file again. **Disable** pauses uploads. **Regenerate** replaces the credential, so send the new file to its user. **Revoke** permanently retires the key. None of these actions remove existing screenshots or change their links.
 
@@ -66,7 +72,7 @@ Upgrading from v0.3 keeps your existing key as **My Desktop**. The gallery label
 ## Sharing and storage
 
 - Anyone with an unprotected link can see that image. Use **Edit** to set a password before sharing. The password also protects the direct PNG.
-- Links last until you delete the image unless you set an expiration. The tray menu sets the default for future uploads. Use the gallery to change individual links.
+- Links last until you delete the image unless you set an expiration. **Settings → Cloud** sets the default for future uploads. Use the gallery to change individual links.
 - Uploads can be PNG, JPEG or WebP up to 20 MiB and 40 megapixels. The server stores a PNG and a thumbnail in SQLite. Point at a shared image to inspect colors and click to copy HEX.
 - Keep the data directory private. Stop the service before backing up the entire directory, including `owner.key` and `upload.key`. Docker keeps this directory at `/data` in a named volume. On a local install it defaults to `cloud/data`.
 - The server runs as a single process. Owner sessions end after a day or a restart. Monitor disk usage. Avoid caching image responses or logging full share URLs on a proxy.
@@ -77,4 +83,4 @@ Check `https://shots.example.com/health`. A working service returns `{"ok":true}
 
 ## Tests
 
-Run `npm ci` and `npm test` in this directory. Set `TEST_DESKTOP=1` on a Windows development machine with Cargo on PATH to include the desktop suite. The integration test uploads a synthetic image to a temporary server on loopback port 48751.
+Run `npm ci` and `npm test` in this directory. Set `TEST_DESKTOP=1` on a Windows development machine with Cargo on PATH to include the desktop suite. The integration test uploads both public and password-protected synthetic images to a temporary server on loopback port 48751.

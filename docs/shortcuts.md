@@ -5,13 +5,25 @@
 1. Open **Skrinsut.exe**. Drag across the frozen desktop, or press **Ctrl+A** for the entire desktop.
 2. Drag the selection to move it. Drag an edge or corner to resize. The badge shows the output size in pixels.
 3. Choose a tool and draw. For text, click inside the selection, type, then press **Enter**. Hover over toolbar buttons for shortcuts.
-4. Press **Ctrl+C** to copy or **Ctrl+S** to choose a PNG filename. **Esc** exits the current edit or capture. Right-click anywhere on the overlay to cancel immediately.
+4. Press **Ctrl+C** to copy or **Ctrl+S** to choose a filename and image format. **Esc** exits the current edit or capture. Right-click away from Upload to cancel immediately.
 
-Skrinsut stays in the notification area after a capture. Look for the white **S** between two capture corners, sometimes under the taskbar's hidden icons arrow. Left-click for another capture. Right-click to change your shortcut, start at sign-in or exit. Start at sign-in is off by default. Launch with `--tray` for a quiet start.
+Skrinsut stays in the notification area after a capture. Look for the white **S** between two capture corners, sometimes under the taskbar's hidden icons arrow. Left-click for another capture. Right-click to open **Settings** or exit. **General → Start Skrinsut at sign-in** is off by default. Launch with `--tray` for a quiet start.
 
-## Change the capture shortcut
+## Quick capture
 
-Right-click the tray icon and choose **Change capture shortcut...**. Press a key like **F8** or a combination like **Ctrl+Shift+K**, then click **Save** or press **Enter**. Press **Esc** to cancel. To go back, click **Use Print Screen** and save.
+In **Settings → Capture**, choose what happens after you drag a new region. **Edit first** is the default. **Copy immediately** sends it to your clipboard. **Save immediately** writes a file without a dialog. Hold **Ctrl** as you release to edit a single capture first. Moving or resizing the crop keeps the editor open.
+
+![Quick capture and pointer preferences](settings-capture.png)
+
+You can include the pointer, restore your last selection when the desktop bounds match, or remember your drawing tool, colors and stroke width. With the Move tool active, double-click inside the selection to copy.
+
+**Settings → Output** controls the save folder, timestamp format and image format. Quick saves go to `Pictures\Skrinsut` by default. If the name is taken, Skrinsut adds a number. PNG and WebP are lossless. JPEG quality ranges from 70% to 100%. Uploads and recovery copies use PNG.
+
+![Folder, format and filename preferences](settings-output.png)
+
+## Change the global shortcuts
+
+Right-click the tray icon and choose **Settings → Hotkeys**. Click the shortcut beside the action you want to change. Press a key like **F8** or a combination like **Ctrl+Shift+K**, then click **Save** or press **Enter**. Click **OK** in Settings to apply it. Press **Esc** to cancel. To go back, click **Use default** and save.
 
 ![The shortcut recorder showing Ctrl, Shift and K before saving](shortcut.png)
 
@@ -51,6 +63,28 @@ Press **Ctrl+P** or click the pin icon. The edited selection becomes an always-o
 
 Click a pin to focus it for keyboard controls. To dismiss all pins at once, right-click the tray icon and choose **Close all pins**. Pins are temporary and close when Skrinsut exits.
 
+## Upload to a server
+
+Right-click the tray icon and open **Settings → Cloud**. Click **Import file** for a `.skrinsut` file from a trusted gallery owner or choose **Add server** and enter the server address and upload key. The name is optional. Click **Save** and then **OK** to select the new server for future uploads.
+
+![A server profile with a masked upload key](server.png)
+
+![Cloud settings for switching servers and setting link expiry](settings-cloud.png)
+
+- Select an **Upload server** and click **OK** to switch. **Open gallery** in the tray visits that server in your browser. Gallery management requires the owner key.
+- **Link expiry** applies to new uploads on that profile. Choose an hour, a day, a week, 30 days or indefinitely.
+- **Edit** and **Remove** apply to the selected profile on this PC. Removing the active server leaves uploads off until you select another. This keeps your existing uploads and server keys intact.
+
+Hover over Upload to check the destination. Right-click it to choose a server for this upload only. **Ask for a password before each upload** applies to every server and requires Skrinsut Cloud 0.6 or later. Canceling the prompt returns you to the editor.
+
+Press **Ctrl+D** with an area selected. The upload window shows the destination, then the URL and whether it was copied. **Copy link** copies it again and **Open** visits the shared image. By default, the window closes after five seconds away from the pointer. Closing it during upload leaves the transfer running. Enable thumbnails in **Settings → General** if you want to see a preview on success.
+
+![An upload error with Retry and Save locally](failed.png)
+
+If the request times out, check the gallery first to avoid a duplicate. **Retry** uses the original destination, key and expiry even if you switched servers. **Save locally** writes the edited PNG. Closing the error window discards the pending copy.
+
+Under **Settings → General**, turn off automatic link copying to keep your clipboard intact. You can still use **Copy last share link** in the tray. Uncheck **Close the upload window after 5 seconds** to keep the result visible. Turn off **Show upload notifications** to hide the window altogether. Skrinsut still offers to save the PNG if an upload fails.
+
 ## Capture shortcuts
 
 | Keys | Action |
@@ -64,20 +98,22 @@ Click a pin to focus it for keyboard controls. To dismiss all pins at once, righ
 | P, L, A, R | Pen, line, arrow, rectangle |
 | H, T | Highlighter, text |
 | Shift + drag | Constrain lines and arrows, draw a square or straighten a stroke |
-| [ and ] | Change stroke width or text size before drawing |
+| Mouse wheel or [ and ] | Change stroke width or text size before drawing |
 | Shift+Enter | New line while typing |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Tab | Hide or show the toolbar and selection guides |
 | Enter | Finish typing, or copy the selection when finished |
-| Ctrl+C, Ctrl+S | Copy image, save PNG |
+| Ctrl+C, Ctrl+S | Copy image, save a file |
 | Ctrl+D | Upload the selection to [your own server](../cloud/README.md) and copy the link |
 
 If another app has taken your saved shortcut at startup, Skrinsut tries Print Screen, Ctrl+Shift+F12, Ctrl+Alt+S and Ctrl+Shift+4. The tray menu shows the active shortcut.
 
 ## Local data and limits
 
-- The desktop image lives in memory during capture. Saving writes the selected PNG, and copying hands the image to the Windows clipboard. Uploading is explicit. The server stores uploaded images until they expire or you delete them.
+- The desktop image lives in memory during capture. Saving writes the selected image, and copying hands the image to the Windows clipboard. Uploading is explicit. The server stores uploaded images until they expire or you delete them.
 - Annotations stay anchored to the desktop as you move or resize the crop. Dragging a fresh region outside the current selection starts a new edit.
 - Active-window capture uses the visible screen pixels within the window rectangle. Other windows can obscure the contents. Protected content may be blank.
-- The tray menu saves explicit shortcut changes under `HKCU\Software\Skrinsut`. Opting into startup adds a current-user Run entry. Disable it before moving or removing the executable.
+- Skrinsut saves shortcut and upload preferences under `HKCU\Software\Skrinsut`. Opting into startup adds a current-user Run entry. Disable it before moving or removing the executable.
+- Profiles and upload keys are stored in plain text in `%LOCALAPPDATA%\Skrinsut\cloud.ini`. The previous single-server file loads as your first profile. Once you save a change, older versions cannot read the new format.
+- For a separate portable profile, quit the tray app and run `Skrinsut.exe --portable` or put an empty `Skrinsut.portable` file beside it. `SkrinsutData` holds preferences, server credentials and the default `Captures` folder. Sign-in startup is unavailable in portable mode.
 - This is an unsigned development build. Treat the server settings file as a private upload credential.

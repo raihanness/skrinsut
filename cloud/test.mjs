@@ -50,6 +50,10 @@ test('Self-hosted screenshot lifecycle', async (t) => {
     rmSync(dir, { recursive: true, force: true })
   })
   await start()
+  const font = await request('/Geist.woff2')
+  assert.equal(font.headers.get('content-type'), 'font/woff2')
+  assert.match(font.headers.get('content-security-policy'), /font-src 'self'/)
+  assert.equal(Buffer.from(await font.arrayBuffer()).toString('ascii', 0, 4), 'wOF2')
   const png = await sharp({ create: { width: 64, height: 29, channels: 3, background: '#354667' } })
     .png()
     .toBuffer()
@@ -70,6 +74,19 @@ test('Self-hosted screenshot lifecycle', async (t) => {
   const config = await request('/api/connect', 'POST', { ...access(), 'X-Skrinsut': '1' })
   assert.equal(await config.text(), cloud.config)
   assert.equal((await request('/api/connect', 'POST', auth)).status, 401)
+  const protectedPost = (password, headers = auth) =>
+    request('/api/images/protected', 'POST',
+      { ...headers, 'Content-Type': 'application/vnd.skrinsut.protected' },
+      Buffer.concat([Buffer.from(password + '\n'), png]))
+  assert.equal((await protectedPost('test-password', { 'X-Skrinsut': '1' })).status, 401)
+  assert.equal((await protectedPost('short')).status, 400)
+  const locked = await success(await protectedPost('test-password'))
+  const lockedPath = '/i/' + locked.id + '.png'
+  assert.equal((await request(lockedPath)).status, 403)
+  assert.equal((await request('/api/view/' + locked.id)).status, 403)
+  const initialGrant = cookie(await json('/api/unlock/' + locked.id, { password: 'test-password' }))
+  assert.equal((await request(lockedPath, 'GET', { cookie: initialGrant })).status, 200)
+  await json('/api/images/' + locked.id, {}, session, 'DELETE')
   const saved = await success(await post(png))
   const path = '/api/images/' + saved.id,
     view = '/api/view/' + saved.id,
@@ -134,8 +151,12 @@ test('Self-hosted screenshot lifecycle', async (t) => {
         },
       )
       console.log(stdout)
-      const item = (await list()).images[0]
-      assert.equal(item.uploader, key.id)
+      const images = (await list()).images.filter((item) => item.uploader === key.id)
+      const item = images.find((image) => !image.locked)
+      const protectedImage = images.find((image) => image.locked)
+      assert.ok(protectedImage)
+      assert.equal((await request('/i/' + protectedImage.id + '.png')).status, 403)
+      assert.ok(item)
       assert.equal(item.w, 778)
       assert.equal(item.h, 360)
       const bytes = Buffer.from(await (await request('/i/' + item.id + '.png')).arrayBuffer())

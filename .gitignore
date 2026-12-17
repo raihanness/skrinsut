@@ -11,6 +11,8 @@ node_modules/
 !.env.example
 *.skrinsut
 cloud.ini
+SkrinsutData/
+Skrinsut.portable
 cloud.new
 *.env
 *.secret

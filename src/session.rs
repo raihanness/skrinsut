@@ -2,15 +2,14 @@ use crate::{
     color::{self, Loupe},
     editor::*,
     graphics::{Canvas, Surface},
+    prefs,
     ui::{self, Action, Toolbar},
-    wide,
 };
 use std::mem::size_of;
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    System::SystemInformation::GetLocalTime,
-    UI::{Controls::Dialogs::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 pub fn down(k: u16) -> bool {
@@ -24,7 +23,41 @@ pub fn pointer() -> Pt {
     }
 }
 
+// The cursor handle is shared. GetIconInfo creates the two bitmaps we own.
+unsafe fn draw_cursor(img: &Surface, bounds: Area) {
+    let mut c = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut info = ICONINFO::default();
+    if GetCursorInfo(&mut c) == 0
+        || c.flags != CURSOR_SHOWING
+        || GetIconInfo(c.hCursor, &mut info) == 0
+    {
+        return;
+    }
+    DrawIconEx(
+        img.dc,
+        c.ptScreenPos.x - bounds.x - info.xHotspot as i32,
+        c.ptScreenPos.y - bounds.y - info.yHotspot as i32,
+        c.hCursor,
+        0,
+        0,
+        0,
+        std::ptr::null_mut(),
+        DI_NORMAL,
+    );
+    for handle in [info.hbmMask, info.hbmColor] {
+        if !handle.is_null() {
+            DeleteObject(handle);
+        }
+    }
+}
 pub struct Session {
+    pub region_mode: bool,
+    wheel: i32,
+    hover_start: Option<std::time::Instant>,
+    destination: String,
     pub bounds: Area,
     pub editor: Editor,
     original: Surface,
@@ -53,6 +86,9 @@ impl Session {
                 GetSystemMetrics(SM_CYVIRTUALSCREEN),
             );
             let mut editor = Editor::new(b.w, b.h);
+            if mode != 4 {
+                prefs::restore(&mut editor, b, mode == 1);
+            }
             if mode == 2 {
                 editor.all()
             }
@@ -68,13 +104,21 @@ impl Session {
                 }
             }
             let original = Surface::desktop(b)?;
+            if mode != 4 && prefs::get().cursor {
+                draw_cursor(&original, b);
+            }
+            let alpha = [0, 64, 102, 140, 179][prefs::get().dim];
             let dimmed = Surface::new(b.w, b.h)?;
             let frame = Surface::new(b.w, b.h)?;
             if !dimmed.copy(&original, editor.bounds, pt(0, 0)) {
                 return None;
             }
-            Canvas::new(&dimmed)?.fill(editor.bounds, 0x8c09090b);
+            Canvas::new(&dimmed)?.fill(editor.bounds, (alpha << 24) | 0x09090b);
             let mut this = Self {
+                region_mode: mode == 1,
+                wheel: 0,
+                hover_start: None,
+                destination: crate::cloud::destination(),
                 bounds: b,
                 editor,
                 original,
@@ -149,13 +193,20 @@ impl Session {
         if self.editor.dragging() || self.hide_controls {
             return None;
         }
-        Some(Toolbar::new(
+        let mut bar = Toolbar::new(
             self.editor.crop?,
             self.monitor,
             self.scale,
             self.menu,
             &self.swatches,
-        ))
+        );
+        if self.hover == Some(Action::Upload) {
+            bar.destination = Some(self.destination.clone());
+        }
+        if let Some(start) = self.hover_start {
+            bar.fade = (start.elapsed().as_millis() * 255 / 96).min(255) as u32;
+        }
+        Some(bar)
     }
     pub fn local(&self, p: Pt) -> Pt {
         pt(p.x - self.bounds.x, p.y - self.bounds.y)
@@ -220,7 +271,7 @@ impl Session {
                 }
             }
             if !self.hide_controls || e.crop.is_none() || e.adjusting() {
-                if let Some(g) = Canvas::new(&self.frame) {
+                if let Some(g) = Canvas::ui(&self.frame) {
                     ui::overlay(
                         &g,
                         e,
@@ -304,6 +355,12 @@ impl Session {
             self.update_monitor();
             return true;
         }
+        if old != self.hover {
+            self.hover_start = self
+                .hover
+                .filter(|_| prefs::get().animate)
+                .map(|_| std::time::Instant::now());
+        }
         old != self.hover
     }
     pub fn press(&mut self, p: Pt) -> Option<Action> {
@@ -321,11 +378,57 @@ impl Session {
         self.editor.start(p, self.radius(), down(VK_SPACE));
         None
     }
-    pub fn release(&mut self, p: Pt) {
-        if self.editor.dragging() {
-            self.editor.finish(p, down(VK_SHIFT));
-            self.update_monitor();
+    pub fn update_destination(&mut self) {
+        self.destination = crate::cloud::destination();
+    }
+    pub fn animating(&self) -> bool {
+        self.hover_start
+            .is_some_and(|t| t.elapsed().as_millis() < 96)
+    }
+    pub fn over_upload(&self, p: Pt) -> bool {
+        !self.picking && self.bar().and_then(|b| b.hit(p)) == Some(Action::Upload)
+    }
+    pub fn double_click(&self, p: Pt) -> bool {
+        prefs::get().double_click
+            && !self.picking
+            && !self.editor.dragging()
+            && self.menu.is_none()
+            && self.editor.tool == Tool::Move
+            && self.bar().and_then(|b| b.hit(p)).is_none()
+            && self
+                .editor
+                .crop
+                .is_some_and(|r| r.has(p) && r.edge(p, self.radius()).is_none())
+    }
+    pub fn scroll(&mut self, delta: i32) {
+        if self.picking || self.editor.dragging() || self.editor.crop.is_none() {
+            return;
         }
+        self.wheel += delta;
+        let step = self.wheel / 120;
+        self.wheel %= 120;
+        if step != 0 {
+            self.apply(Action::Width((self.editor.width + step).clamp(1, 20)))
+        }
+    }
+    pub fn release(&mut self, p: Pt) -> Option<Action> {
+        if !self.editor.dragging() {
+            return None;
+        }
+        let tool = self.editor.tool;
+        let fresh = self.editor.finish(p, down(VK_SHIFT));
+        self.update_monitor();
+        if fresh && prefs::get().tools {
+            self.editor.tool = tool
+        }
+        if fresh && self.region_mode && !down(VK_CONTROL) {
+            return match prefs::get().mode {
+                1 => Some(Action::Copy),
+                2 => Some(Action::QuickSave),
+                _ => None,
+            };
+        }
+        None
     }
     pub fn key(&mut self, k: u16) -> Option<Action> {
         use Action::*;
@@ -516,39 +619,4 @@ impl Session {
     }
 }
 
-pub fn save_dialog(hwnd: HWND, img: &Surface) -> Result<bool, &'static str> {
-    unsafe {
-        let mut time = SYSTEMTIME::default();
-        GetLocalTime(&mut time);
-        let name = wide(&format!(
-            "Skrinsut {:04}-{:02}-{:02} {:02}.{:02}.{:02}.png",
-            time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond
-        ));
-        let mut path = vec![0u16; 32768];
-        path[..name.len()].copy_from_slice(&name);
-        let filter = wide("PNG image (*.png)\0*.png\0");
-        let ext = wide("png");
-        let mut dialog = OPENFILENAMEW {
-            lStructSize: size_of::<OPENFILENAMEW>() as u32,
-            hwndOwner: hwnd,
-            lpstrFilter: filter.as_ptr(),
-            lpstrFile: path.as_mut_ptr(),
-            nMaxFile: path.len() as u32,
-            lpstrDefExt: ext.as_ptr(),
-            Flags: OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
-            ..Default::default()
-        };
-        if GetSaveFileNameW(&mut dialog) == 0 {
-            return if CommDlgExtendedError() == 0 {
-                Ok(false)
-            } else {
-                Err("Could not open the save dialog.")
-            };
-        }
-        if img.png(&path) {
-            Ok(true)
-        } else {
-            Err("Could not save the PNG. Try another folder or filename.")
-        }
-    }
-}
+pub use crate::output::{save_bytes, save_dialog};

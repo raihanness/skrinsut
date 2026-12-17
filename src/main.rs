@@ -1,16 +1,22 @@
 #![windows_subsystem = "windows"]
 mod cloud;
 mod color;
+mod dialog;
 mod editor;
 mod effects;
 mod graphics;
+mod http;
+mod output;
 mod pin;
+mod prefs;
 mod session;
+mod settings;
 mod shortcut;
 #[cfg(test)]
 mod tests;
 mod tray;
 mod ui;
+mod update;
 
 use session::{pointer, Session};
 use std::{
@@ -53,7 +59,13 @@ fn active() -> bool {
 }
 fn dismiss(hwnd: HWND) {
     unsafe {
-        CURRENT.take();
+        KillTimer(hwnd, 1);
+        if let Some(s) = CURRENT
+            .take()
+            .filter(|s| !s.standalone && s.editor.crop.is_some() && !s.editor.dragging())
+        {
+            prefs::remember(&s.editor, s.bounds, s.region_mode);
+        }
         if GetCapture() == hwnd {
             ReleaseCapture();
         }
@@ -87,6 +99,9 @@ fn begin(hwnd: HWND, mode: usize) {
             return;
         }
         if !active() {
+            if !cloud::before_capture(hwnd) {
+                return;
+            }
             let Some(session) = Session::capture(mode) else {
                 error(
                     hwnd,
@@ -111,7 +126,7 @@ fn action(hwnd: HWND, cmd: Action) {
                 return;
             }
             MODAL.set(true);
-            if let Err(msg) = cloud::start(hwnd) {
+            if let Err(msg) = cloud::start(hwnd, false) {
                 error(hwnd, msg)
             }
             MODAL.set(false);
@@ -155,7 +170,7 @@ fn action(hwnd: HWND, cmd: Action) {
                 });
             }
         }
-        Action::Copy | Action::Save | Action::Pin => {
+        Action::Copy | Action::Save | Action::QuickSave | Action::Pin => {
             if !with_session(|s| s.editor.crop.is_some()).unwrap_or(false) {
                 return;
             }
@@ -163,6 +178,7 @@ fn action(hwnd: HWND, cmd: Action) {
             let mut opened_pin = None;
             let result = match with_session(Session::output).flatten() {
                 None => Err("Could not render the selection."),
+                Some(img) if cmd == Action::QuickSave => output::quick(&img),
                 Some(img) if cmd == Action::Save => session::save_dialog(hwnd, &img),
                 Some(img) if cmd == Action::Pin => with_session(|s| s.pin_bounds())
                     .flatten()
@@ -183,6 +199,9 @@ fn action(hwnd: HWND, cmd: Action) {
             match result {
                 Ok(true) => {
                     dismiss(hwnd);
+                    if cmd != Action::Pin {
+                        feedback(hwnd, cmd == Action::Copy);
+                    }
                     if let Some(pin) = opened_pin {
                         unsafe {
                             SetForegroundWindow(pin);
@@ -197,6 +216,19 @@ fn action(hwnd: HWND, cmd: Action) {
         _ => {
             with_session(|s| s.apply(cmd));
         }
+    }
+}
+fn feedback(hwnd: HWND, copy: bool) {
+    prefs::sound();
+    if prefs::get().feedback {
+        tray::feedback(
+            hwnd,
+            if copy {
+                "Screenshot copied"
+            } else {
+                "Screenshot saved"
+            },
+        );
     }
 }
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -228,6 +260,19 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     WM_RBUTTONUP => tray::menu(hwnd),
                     _ => (),
                 }
+            }
+            return 0;
+        }
+        WM_SETTINGCHANGE => {
+            prefs::set(prefs::get());
+            return 0;
+        }
+        WM_TIMER if w == 1 => {
+            if with_session(|s| s.animating()) != Some(true) {
+                KillTimer(hwnd, 1);
+            }
+            if active() {
+                InvalidateRect(hwnd, null(), 0);
             }
             return 0;
         }
@@ -273,7 +318,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             return 1;
         }
-        WM_LBUTTONDOWN => {
+        WM_MOUSEWHEEL => {
+            with_session(|s| s.scroll((w >> 16) as i16 as i32));
+        }
+        WM_LBUTTONDBLCLK if with_session(|s| s.double_click(mouse())) == Some(true) => {
+            action(hwnd, Action::Copy)
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             if let Some(cmd) = with_session(|s| s.press(mouse())).flatten() {
                 action(hwnd, cmd)
             } else if with_session(|s| s.editor.dragging()) == Some(true) {
@@ -284,16 +335,29 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             if with_session(|s| s.move_mouse(mouse())) != Some(true) {
                 return 0;
             }
+            if with_session(|s| s.animating()) == Some(true) {
+                SetTimer(hwnd, 1, 16, None);
+            }
         }
         WM_LBUTTONUP => {
-            with_session(|s| s.release(mouse()));
+            let cmd = with_session(|s| s.release(mouse())).flatten();
             if GetCapture() == hwnd {
                 ReleaseCapture();
+            }
+            if let Some(cmd) = cmd {
+                action(hwnd, cmd);
             }
         }
         WM_CAPTURECHANGED => {
             let p = pointer();
             with_session(|s| s.release(s.local(p)));
+        }
+        WM_RBUTTONDOWN if with_session(|s| s.over_upload(mouse())) == Some(true) => {
+            MODAL.set(true);
+            if let Err(msg) = cloud::start(hwnd, true) {
+                error(hwnd, msg);
+            }
+            MODAL.set(false);
         }
         WM_RBUTTONDOWN => dismiss(hwnd),
         WM_KEYDOWN => {
@@ -324,6 +388,10 @@ fn main() {
             }
             return;
         }
+        if let Err(msg) = prefs::init() {
+            error(null_mut(), msg);
+            return;
+        }
         let mut token = 0;
         let opts = gp::GdiplusStartupInput {
             GdiplusVersion: 1,
@@ -334,8 +402,10 @@ fn main() {
             error(null_mut(), "GDI+ could not start.");
             return;
         }
+        let fonts = graphics::Fonts::load();
         let h = GetModuleHandleW(null());
         let wc = WNDCLASSW {
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(proc),
             hInstance: h,
             lpszClassName: class.as_ptr(),
@@ -372,6 +442,7 @@ fn main() {
             DispatchMessageW(&msg);
         }
         CURRENT.take();
+        drop(fonts);
         gp::GdiplusShutdown(token);
     }
 }

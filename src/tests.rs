@@ -3,7 +3,7 @@ use editor::*;
 use graphics::{Canvas, Surface};
 use ui::Toolbar;
 
-pub(crate) struct GdiPlus(usize);
+pub(crate) struct GdiPlus(usize, Option<graphics::Fonts>);
 impl GdiPlus {
     pub(crate) fn start() -> Self {
         unsafe {
@@ -13,12 +13,13 @@ impl GdiPlus {
                 ..Default::default()
             };
             assert_eq!(gp::GdiplusStartup(&mut token, &opts, null_mut()), 0);
-            Self(token)
+            Self(token, Some(graphics::Fonts::load()))
         }
     }
 }
 impl Drop for GdiPlus {
     fn drop(&mut self) {
+        self.1.take();
         unsafe { gp::GdiplusShutdown(self.0) }
     }
 }
@@ -33,16 +34,24 @@ fn render_and_export() {
         let g = Canvas::new(&src).unwrap();
         g.fill(e.bounds, 0xffd9e4f7);
         g.round(rect(115, 105, 730, 306), 20, 0xffffffff);
-        g.text(rect(150, 135, 400, 44), "Skrinsut", 32, 0xff181f32, false);
-        g.text(
+        g.ui_text(rect(150, 135, 400, 44), "Skrinsut", 32, 0xff181f32, true, 0);
+        g.ui_text(
             rect(150, 196, 520, 40),
             "Capture, annotate and share.",
             23,
             0xff415072,
-            false,
+            true,
+            0,
         );
         g.round(rect(165, 277, 150, 52), 11, 0xff334eae);
-        g.text(rect(165, 277, 150, 52), "Get started", 18, 0xffffffff, true);
+        g.ui_text(
+            rect(165, 277, 150, 52),
+            "Get started",
+            18,
+            0xffffffff,
+            true,
+            1,
+        );
     }
     let out = Surface::new(960, 540).unwrap();
     let render = |editor: &Editor, name: &str, menu| {
@@ -83,7 +92,7 @@ fn render_and_export() {
     assert!(palette.contains(&0xff334eae));
     e.crop = Some(crop);
     for (tool, a, b) in [
-        (Tool::Highlight, pt(158, 212), pt(351, 212)),
+        (Tool::Highlight, pt(155, 217), pt(344, 217)),
         (Tool::Box, pt(154, 266), pt(327, 340)),
         (Tool::Arrow, pt(477, 312), pt(340, 305)),
         (Tool::Text, pt(491, 290), pt(0, 0)),
@@ -94,7 +103,7 @@ fn render_and_export() {
             e.draft.as_mut().unwrap().text.push_str("Click here");
             e.commit()
         } else {
-            e.finish(b, false)
+            e.finish(b, false);
         }
     }
     e.tool = Tool::Arrow;
@@ -132,7 +141,17 @@ fn desktop_capture() {
     s.move_mouse(pt(400, 300));
     s.release(pt(400, 300));
     assert_eq!(s.editor.crop, Some(rect(12, 20, 388, 280)));
+    assert!(s.double_click(pt(180, 180)));
+    assert!(!s.double_click(pt(12, 180)));
     s.apply(Action::Pick(Tool::Pen));
+    assert!(!s.double_click(pt(180, 180)));
+    let width = s.editor.width;
+    s.scroll(60);
+    assert_eq!(s.editor.width, width);
+    s.scroll(60);
+    assert_eq!(s.editor.width, width + 1);
+    s.scroll(-120);
+    assert_eq!(s.editor.width, width);
     s.press(pt(40, 50));
     s.move_mouse(pt(80, 90));
     s.release(pt(150, 125));
@@ -155,6 +174,31 @@ fn desktop_capture() {
     assert!(s.picker());
     s.move_mouse(pt(80, 90));
     assert_eq!(s.sample(), Some(0xffff465c));
+    s.leave_picker();
+    let mut keys = [0u8; 256];
+    unsafe { assert_ne!(GetKeyboardState(keys.as_mut_ptr()), 0) }
+    for (mode, ctrl, action) in [
+        (1, false, Some(Action::Copy)),
+        (2, false, Some(Action::QuickSave)),
+        (2, true, None),
+    ] {
+        prefs::set(prefs::Options {
+            mode,
+            ..Default::default()
+        });
+        let mut modifiers = [0u8; 256];
+        modifiers[VK_CONTROL as usize] = if ctrl { 128 } else { 0 };
+        unsafe { assert_ne!(SetKeyboardState(modifiers.as_ptr()), 0) }
+        s.editor.crop = None;
+        s.press(pt(40, 50));
+        assert_eq!(s.release(pt(320, 240)), action);
+        s.press(pt(180, 180));
+        assert_eq!(s.release(pt(185, 180)), None);
+    }
+    unsafe {
+        SetKeyboardState(keys.as_ptr());
+    }
+    prefs::set(Default::default());
 }
 
 #[test]
@@ -252,5 +296,65 @@ fn floating_pins() {
         assert_eq!(pin::count(), 1);
         SendMessageW(other, WM_KEYDOWN, VK_ESCAPE.into(), 0);
         assert_eq!(pin::count(), 0);
+    }
+}
+
+#[test]
+fn text_matches_crop_with_no_color_fringe() {
+    let _gdip = GdiPlus::start();
+    let mut e = Editor::new(160, 112);
+    let src = Surface::new(160, 112).unwrap();
+    Canvas::new(&src).unwrap().fill(e.bounds, 0xffffffff);
+    e.crop = Some(e.bounds);
+    e.tool = Tool::Text;
+    e.start(pt(15, 6), 3, false);
+    let text = e.draft.as_mut().unwrap();
+    text.text.push_str("Test & crop\n0123456789");
+    text.color = 0xff000000;
+    e.commit();
+    let crop = rect(27, 10, 84, 75);
+    e.crop = Some(crop);
+    let png = src.export(&e).unwrap();
+    assert!(src.compose(&e, pt(0, 0), true));
+    let mut rows = [0; 2];
+    unsafe {
+        for y in 0..112 {
+            for x in 0..160 {
+                let pixel = GetPixel(src.dc, x, y);
+                if !crop.has(pt(x, y)) {
+                    assert_eq!(pixel, 0xffffff);
+                    continue;
+                }
+                assert_eq!(pixel, GetPixel(png.dc, x - crop.x, y - crop.y));
+                assert_eq!(pixel, (pixel & 255) * 0x010101);
+                if pixel != 0xffffff {
+                    rows[usize::from(y >= 45)] += 1;
+                }
+            }
+        }
+    }
+    assert!(rows.into_iter().all(|n| n > 10));
+}
+
+#[test]
+fn ui_uses_both_geist_faces() {
+    let _gdip = GdiPlus::start();
+    let surface = Surface::new(64, 64).unwrap();
+    unsafe {
+        for bold in [false, true] {
+            let font = graphics::geist(14, bold, DEFAULT_QUALITY);
+            let prev = SelectObject(surface.dc, font);
+            let mut name = [0u16; 64];
+            let mut metrics = TEXTMETRICW::default();
+            assert_ne!(
+                GetTextFaceW(surface.dc, name.len() as i32, name.as_mut_ptr()),
+                0
+            );
+            assert_ne!(GetTextMetricsW(surface.dc, &mut metrics), 0);
+            SelectObject(surface.dc, prev);
+            DeleteObject(font);
+            assert_eq!(&name[..6], wide("Geist"));
+            assert_eq!(metrics.tmWeight, if bold { 700 } else { 400 });
+        }
     }
 }

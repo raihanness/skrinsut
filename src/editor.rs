@@ -293,13 +293,15 @@ impl Editor {
             None => (),
         }
     }
-    pub fn finish(&mut self, p: Pt, shift: bool) {
+    pub fn finish(&mut self, p: Pt, shift: bool) -> bool {
+        let mut fresh = false;
         self.motion(p, shift);
         if matches!(self.drag, Some(Drag::Draw)) {
             self.commit()
         }
         if let Some(Drag::Select(_, previous)) = self.drag {
             if self.crop.is_some() {
+                fresh = true;
                 self.marks.clear();
                 self.redo.clear();
                 self.tool = Tool::Move;
@@ -308,7 +310,8 @@ impl Editor {
                 self.crop = previous;
             }
         }
-        self.drag = None
+        self.drag = None;
+        fresh
     }
 }
 #[cfg(test)]
