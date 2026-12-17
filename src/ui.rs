@@ -9,6 +9,14 @@ const DIVIDER: u32 = 0xff29292f;
 const INK: u32 = 0xffededef;
 const SECONDARY: u32 = 0xffa1a1aa;
 const MUTED: u32 = 0xff898993;
+// Idle toolbar icons stay quieter than the active tool, and disabled ones recede further.
+const IDLE: u32 = 0xffa1a1aa;
+const DISABLED: u32 = 0xff5f5f68;
+// The toolbar is drawn a little smaller than the rest of the overlay.
+const BAR_SCALE: f32 = 0.9;
+// Tools, color and history share the first bar. Output actions sit in their own bar.
+const BAR_GAP: i32 = 8;
+const GROUP_GAP: i32 = 13;
 const PRIMARY_HOVER: u32 = 0xffffffff;
 const PRIMARY_INK: u32 = 0xff111113;
 
@@ -71,7 +79,10 @@ impl Action {
 pub struct Toolbar {
     pub destination: Option<String>,
     pub fade: u32,
+    /// Bounds of both bars together, used for layout and repainting.
     pub panel: Area,
+    /// The two visible bars inside `panel`.
+    pills: [Area; 2],
     pub popup: Option<Area>,
     menu: Option<Action>,
     buttons: Vec<(Action, Area)>,
@@ -81,7 +92,7 @@ pub struct Toolbar {
 impl Toolbar {
     pub fn new(c: Area, monitor: Area, scale: f32, menu: Option<Action>, swatches: &[u32]) -> Self {
         use Tool::*;
-        let scale = scale.min((monitor.w - 16) as f32 / 690.);
+        let scale = (scale * BAR_SCALE).min((monitor.w - 16) as f32 / 708.);
         let s = |n: i32| (n as f32 * scale).round() as i32;
         let groups: &[&[Action]] = &[
             &[
@@ -101,10 +112,15 @@ impl Toolbar {
         let mut dividers = vec![];
         let mut buttons = vec![];
         let mut x = 6;
+        let mut split = 0;
         for (i, group) in groups.iter().enumerate() {
-            if i != 0 {
-                dividers.push(s(x + 4));
-                x += 9;
+            if i == groups.len() - 1 {
+                // Close the first bar, leave a gap, then open the second one.
+                split = x + 6;
+                x = split + BAR_GAP + 6;
+            } else if i != 0 {
+                dividers.push(s(x + GROUP_GAP / 2));
+                x += GROUP_GAP;
             }
             for &a in *group {
                 let w = match a {
@@ -125,6 +141,15 @@ impl Toolbar {
             c.bottom() - h - s(12)
         };
         let panel = rect(c.right() - w, y, w, h).within(monitor.expand(-s(8)));
+        let pills = [
+            rect(panel.x, panel.y, s(split), h),
+            rect(
+                panel.x + s(split + BAR_GAP),
+                panel.y,
+                panel.w - s(split + BAR_GAP),
+                h,
+            ),
+        ];
         for (_, r) in &mut buttons {
             r.x += panel.x;
             r.y += panel.y;
@@ -216,6 +241,7 @@ impl Toolbar {
             destination: None,
             fade: 255,
             panel,
+            pills,
             popup,
             menu,
             buttons,
@@ -229,13 +255,14 @@ impl Toolbar {
             .find(|(_, r)| r.has(p))
             .map(|(a, _)| *a)
             .or_else(|| {
+                // Keep clicks in the narrow gap from editing the capture underneath.
                 (self.panel.has(p) || self.popup.is_some_and(|r| r.has(p))).then_some(Blank)
             })
     }
     pub fn draw(&self, g: &Canvas, e: &Editor, hover: Option<Action>, monitor: Area) {
         let s = |n: i32| (n as f32 * self.scale).round() as i32;
         let stroke_w = (1. * self.scale).max(1.);
-        for panel in Some(self.panel).into_iter().chain(self.popup) {
+        for panel in self.pills.into_iter().chain(self.popup) {
             g.round(
                 rect(panel.x, panel.y + s(3), panel.w, panel.h).expand(s(2)),
                 s(14),
@@ -311,13 +338,13 @@ impl Toolbar {
             let disabled = (a == Undo && !e.can_undo()) || (a == Redo && !e.can_redo());
             let over = Some(a) == hover;
             let col = if disabled {
-                MUTED
+                DISABLED
             } else if a == Copy {
                 PRIMARY_INK
             } else if active || over {
                 INK
             } else {
-                0xffc4c4cc
+                IDLE
             };
             if a == Copy {
                 if over {
@@ -336,15 +363,16 @@ impl Toolbar {
                 mid.x -= s(19);
             }
             if matches!(a, Shapes | Privacy | Palette) {
+                // A small, faint caret marks the menu without competing with the icon.
                 let x = r.right() - s(9);
                 g.line(
                     &[
-                        pt(x - s(3), mid.y - s(1)),
+                        pt(x - s(2), mid.y),
                         pt(x, mid.y + s(2)),
-                        pt(x + s(3), mid.y - s(1)),
+                        pt(x + s(2), mid.y),
                     ],
-                    col,
-                    1.4 * self.scale,
+                    if active || over { col } else { MUTED },
+                    1.2 * self.scale,
                 );
                 mid.x -= s(5);
             } else if matches!(a, Pick(_)) && self.popup.is_some_and(|pop| pop.has(mid)) {
@@ -766,8 +794,16 @@ mod tests {
                     for menu in [None, Some(Palette), Some(Shapes), Some(Privacy)] {
                         let bar = Toolbar::new(c, monitor, scale, menu, &COLORS[..6]);
                         assert!(bar.panel.x >= monitor.x && bar.panel.right() <= monitor.right());
+                        let [tools, output] = bar.pills;
+                        assert_eq!(tools.x, bar.panel.x);
+                        let gap = pt((tools.right() + output.x) / 2, tools.center().y);
+                        assert_eq!(bar.hit(gap), Some(Blank));
+                        assert!(tools.right() < output.x && output.right() <= bar.panel.right());
                         if menu.is_none() {
                             assert_eq!(bar.buttons.len(), 17);
+                            for (_, r) in &bar.buttons {
+                                assert!(bar.pills.iter().any(|p| p.has(r.center())));
+                            }
                         }
                         if let Some(pop) = bar.popup {
                             assert!(pop.y >= bar.panel.bottom() || pop.bottom() <= bar.panel.y);

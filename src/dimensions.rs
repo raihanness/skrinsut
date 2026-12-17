@@ -126,9 +126,9 @@ impl Dimensions {
         );
         let valid = matches!(self.apply(c, b), Result::Apply(_));
         let msg = if valid {
-            "Tab to switch   ·   Enter to apply   ·   Esc to cancel".to_owned()
+            "Tab to switch, Enter to apply, Esc to cancel".to_owned()
         } else {
-            format!("Enter 1–{} × 1–{} px", b.w, b.h)
+            format!("Enter up to {} × {} px", b.w, b.h)
         };
         g.round(fields[2], s(6), if valid { PRIMARY } else { RAISED });
         g.ui_text(

@@ -21,6 +21,8 @@ const paths = {
   download: 'M4 15v5h16v-5M12 3v12M6 9l6 6 6-6',
   trash: 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
   edit: 'M4 16 16 4l4 4L8 20H4zM13 7l4 4',
+  used: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M6 6l12 12',
+  once: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M10.5 9.5 12.5 8v8',
 }
 const icon = (k) =>
   '<svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' +
@@ -31,6 +33,7 @@ const shared = location.pathname.startsWith('/s/') ? location.pathname.slice(3) 
 const local = location.protocol === 'http:'
 const ownerCheck = !!document.querySelector('meta[name="owner-check"]')
 const viewLabel = (count) => count.toLocaleString() + (count === 1 ? ' view' : ' views')
+const uploadLabel = (count) => count.toLocaleString() + (count === 1 ? ' upload' : ' uploads')
 const share = (id) => location.origin + '/s/' + id
 const direct = (id) => location.origin + '/i/' + id + '.png'
 const size = (n) =>
@@ -40,6 +43,24 @@ const size = (n) =>
       ? (n / 1048576).toFixed(1) + ' MB'
       : Math.ceil(n / 1024) + ' KB'
 const date = (n) => new Date(n).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' })
+const capital = (s) => s.charAt(0).toLocaleUpperCase() + s.slice(1)
+// Recent cards read as "5 minutes ago". Anything older than a week shows the date.
+function ago(n) {
+  const seconds = Math.round((Date.now() - n) / 1000)
+  if (seconds < 60) return capital(relative.format(0, 'second'))
+  if (seconds < 3600) return capital(relative.format(-Math.floor(seconds / 60), 'minute'))
+  if (seconds < 86400) return capital(relative.format(-Math.floor(seconds / 3600), 'hour'))
+  if (seconds < 604800) return capital(relative.format(-Math.floor(seconds / 86400), 'day'))
+  return new Date(n).toLocaleDateString(undefined, { dateStyle: 'medium' })
+}
+const touch = matchMedia('(pointer: coarse)').matches
+const seen = new Set()
+const busy = (button, on) => {
+  button.disabled = on
+  if (on) button.setAttribute('aria-busy', 'true')
+  else button.removeAttribute('aria-busy')
+}
 const expiryOptions =
   '<option value="never">Never</option><option value="hour">In 1 hour</option><option value="day">In 1 day</option><option value="week">In 7 days</option><option value="month">In 30 days</option>'
 const modal = $('modal')
@@ -157,7 +178,7 @@ $('access').onsubmit = guard(async (e) => {
   } else {
     const submit = e.currentTarget.querySelector('button')
     if (submit.disabled) return
-    submit.disabled = true
+    busy(submit, true)
     try {
       await api('login', 'POST', { key })
     } catch (err) {
@@ -171,7 +192,7 @@ $('access').onsubmit = guard(async (e) => {
       }
       throw err
     } finally {
-      submit.disabled = false
+      busy(submit, false)
     }
     await load()
   }
@@ -231,7 +252,10 @@ function syncSelection() {
     el.classList.toggle('selected', chosen.has(el.dataset.id))
     el.querySelector('.check').checked = chosen.has(el.dataset.id)
   }
-  for (const id of ['organize', 'expire', 'zip', 'removeBatch']) $(id).disabled = !chosen.size
+  for (const id of ['organize', 'expire', 'zip', 'removeBatch']) {
+    const button = $(id)
+    button.disabled = !chosen.size || button.hasAttribute('aria-busy')
+  }
 }
 function selectMode(on) {
   selecting = on
@@ -286,14 +310,14 @@ function bulk(action) {
     e.preventDefault()
     const value = deleting ? undefined : $(action === 'expiry' ? 'expiration' : 'folder').value
     const submit = e.submitter
-    if (submit) submit.disabled = true
+    if (submit) busy(submit, true)
     try {
       await api('bulk', 'POST', { action, ids, value })
       modal.close()
       selectMode(false)
       await load()
     } finally {
-      if (submit) submit.disabled = false
+      if (submit) busy(submit, false)
     }
   })
 }
@@ -301,7 +325,7 @@ $('organize').onclick = () => bulk('collection')
 $('expire').onclick = () => bulk('expiry')
 $('removeBatch').onclick = () => bulk('delete')
 $('zip').onclick = guard(async () => {
-  $('zip').disabled = true
+  busy($('zip'), true)
   try {
     const blob = await api('bulk', 'POST', { action: 'download', ids: [...chosen] })
     const a = document.createElement('a')
@@ -310,6 +334,7 @@ $('zip').onclick = guard(async () => {
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 30000)
   } finally {
+    $('zip').removeAttribute('aria-busy')
     syncSelection()
   }
 })
@@ -321,7 +346,7 @@ $('activity').onclick = guard(async () => {
   })
   const total = (key) => days.reduce((n, d) => n + d[key], 0)
   popup(
-    '<div class="pad activity"><h2>Storage and activity</h2><p>Current gallery</p><div id="capacity"></div><h3>Last 30 days · UTC</h3><p id="totals"></p><div id="chart"></div><small>Uploads and share views per day. View history starts with Cloud 0.7.</small></div>',
+    '<div class="pad activity"><h2>Storage and activity</h2><p>Current gallery</p><div id="capacity"></div><h3>Last 30 days (UTC)</h3><p id="totals"></p><div id="chart"></div><small>Uploads and share views per day. View history starts with Cloud 0.7.</small></div>',
   )
   for (const [label, value] of [
     ['Screenshots', data.total.toLocaleString()],
@@ -335,7 +360,7 @@ $('activity').onclick = guard(async () => {
     row.append(label, amount)
     $('capacity').append(row)
   }
-  $('totals').textContent = total('uploads') + ' uploads · ' + viewLabel(total('views'))
+  $('totals').textContent = uploadLabel(total('uploads')) + ', ' + viewLabel(total('views'))
   for (const key of ['uploads', 'views']) {
     const max = Math.max(1, ...days.map((d) => d[key]))
     const row = document.createElement('div')
@@ -344,7 +369,7 @@ $('activity').onclick = guard(async () => {
       const bar = document.createElement('meter')
       bar.max = max
       bar.value = d[key]
-      bar.title = d.day + ' · ' + d[key] + ' ' + key
+      bar.title = d.day + ', ' + (key === 'uploads' ? uploadLabel(d.uploads) : viewLabel(d.views))
       bar.setAttribute('aria-label', bar.title)
       row.append(bar)
     }
@@ -359,15 +384,35 @@ function card(item) {
   el.className = 'card'
   el.dataset.id = item.id
   el.innerHTML =
-    '<button class="preview" aria-label="View screenshot"><img loading="lazy" alt=""><span class="badge">' +
-    (item.singleUse ? (item.consumed ? 'Used' : 'Once') : '') +
+    '<button class="preview"><img loading="lazy" alt=""><span class="badge">' +
+    (item.singleUse
+      ? '<span class="once-icon">' +
+        icon(item.consumed ? 'used' : 'once') +
+        '</span><span class="badge-label">' +
+        (item.consumed ? 'Used' : 'Once') +
+        '</span>'
+      : '') +
     (item.locked ? icon('lock') : '') +
     (item.expires ? icon('clock') : '') +
     '</span></button><div class="details"><button class="name"></button><div class="meta"><span class="meta-text"><span class="meta-date"></span><span class="meta-size"></span></span><button class="icon" aria-label="Copy share link" title="Copy share link">' +
     icon('link') +
     '</button></div></div>'
   const get = (s) => el.querySelector(s)
-  get('img').src = '/thumb/' + item.id
+  const thumb = get('img')
+  // Fade in a thumbnail the first time only, so background refreshes don't flicker.
+  if (seen.has(item.id)) thumb.classList.add('loaded')
+  thumb.onload = thumb.onerror = () => {
+    seen.add(item.id)
+    thumb.classList.add('loaded')
+  }
+  thumb.src = '/thumb/' + item.id
+  const flags = [
+    item.singleUse ? (item.consumed ? 'one-time link (used)' : 'one-time link') : '',
+    item.locked ? 'password protected' : '',
+    item.expires ? 'expires ' + date(item.expires) : '',
+  ].filter(Boolean)
+  get('.preview').setAttribute('aria-label', ['View ' + item.title, ...flags].join(', '))
+  if (flags.length) get('.badge').title = capital(flags.join(', '))
   get('.name').textContent = item.title
   const check = document.createElement('input')
   check.type = 'checkbox'
@@ -392,8 +437,10 @@ function card(item) {
   }
   check.onchange = toggle
   get('.name').onclick = get('.preview').onclick = () => (selecting ? toggle() : viewer(item))
-  if (item.collection) get('.name').title = 'Collection · ' + item.collection
-  get('.meta-date').textContent = date(item.created)
+  if (item.collection) get('.name').title = 'Collection: ' + item.collection
+  get('.meta-date').textContent = ago(item.created)
+  get('.meta-date').title = date(item.created)
+  get('.meta-date').dataset.time = item.created
   get('.meta-size').textContent = size(item.size)
   const views = document.createElement('span')
   views.className = 'meta-views'
@@ -401,6 +448,7 @@ function card(item) {
   views.innerHTML = icon('eye')
   views.append(item.views.toLocaleString())
   get('.meta-text').append(views)
+  get('.meta .icon').setAttribute('aria-label', 'Copy share link for ' + item.title)
   get('.meta .icon').onclick = () =>
     item.consumed ? toast('This one-time link was already used.') : copy(share(item.id))
   return el
@@ -506,7 +554,7 @@ function prepare(files) {
     const btn = $('sendBtn'),
       expiry = $('expiration').value,
       singleUse = $('once').checked ? '1' : '0'
-    btn.disabled = true
+    busy(btn, true)
     let last
     try {
       while (files.length) {
@@ -527,7 +575,7 @@ function prepare(files) {
       await load()
       toast('Upload complete')
     } finally {
-      btn.disabled = false
+      busy(btn, false)
       btn.textContent = 'Upload'
       if (files.length && last) await load()
     }
@@ -548,9 +596,16 @@ document.ondrop = (e) => {
 document.onpaste = (e) => {
   if (e.clipboardData.files.length) prepare([...e.clipboardData.files])
 }
+document.addEventListener('keydown', (e) => {
+  const typing = e.target.closest?.('input, textarea, select, [contenteditable]')
+  if (e.key !== '/' || typing || e.ctrlKey || e.metaKey || e.altKey) return
+  if (modal.open || $('library').hidden) return
+  e.preventDefault()
+  $('query').focus()
+})
 function viewer(item, blobURL) {
   const html =
-    '<div class="viewer"><img id="photo" alt="Screenshot"></div><div class="readout"><span class="readout-swatch"><canvas id="chip" width="16" height="16" hidden></canvas><span id="readHex" class="readout-hex"></span></span><span id="readRgba" class="readout-rgba"></span><span id="read" class="readout-hint">Point at the image to inspect colors, click to copy HEX</span></div><div class="info"><div><h2 id="title"></h2><div id="info" class="info-meta"></div></div><div class="actions"><button id="link" class="primary">' +
+    '<div class="viewer"><img id="photo" alt="Screenshot"></div><div class="readout"><span class="readout-swatch"><canvas id="chip" width="16" height="16" hidden></canvas><span id="readHex" class="readout-hex"></span></span><span id="readRgba" class="readout-rgba"></span><span id="read" class="readout-hint"></span></div><div class="info"><div><h2 id="title"></h2><div id="info" class="info-meta"></div></div><div class="actions"><button id="link" class="primary">' +
     icon('link') +
     'Copy link</button><button id="direct">Direct PNG</button><button id="markdown">Markdown</button><a id="download" class="button icon" aria-label="Download PNG" title="Download PNG">' +
     icon('download') +
@@ -568,7 +623,13 @@ function viewer(item, blobURL) {
     $('shared').className = 'box'
     $('shared').innerHTML = html
     $('shared').hidden = false
+    // Keep private screenshot names out of browser history, even after unlocking.
+    const title = item.singleUse ? 'One-time screenshot' : item.locked ? 'Protected screenshot' : item.title
+    document.title = title + ' - Skrinsut'
   } else popup(html, true)
+  $('read').textContent = touch
+    ? 'Tap the image to copy a color'
+    : 'Point at the image to inspect colors, click to copy HEX'
   $('title').textContent = item.title
   const parts = [
     [item.w + ' × ' + item.h, true],
@@ -634,7 +695,7 @@ function viewer(item, blobURL) {
     chip.hidden = false
     $('readHex').textContent = hex
     $('readRgba').textContent = 'rgba(' + [a, b, c, +(d / 255).toFixed(2)].join(', ') + ')'
-    $('read').textContent = 'Click to copy HEX'
+    $('read').textContent = touch ? 'Tap another spot to copy its color' : 'Click to copy HEX'
     return hex
   }
   photo.onpointermove = inspect
@@ -707,13 +768,14 @@ async function showShared() {
   try {
     const item = await api('view/' + shared)
     if (!item.reveal) return viewer(item)
+    document.title = 'One-time screenshot - Skrinsut'
     $('signin').hidden = true
     $('shared').className = 'box login'
     $('shared').innerHTML =
       '<h1>One-time screenshot</h1><p>Reveal it once. After you open it, refreshing or reopening this link won’t show the screenshot again.</p><button id="reveal" class="primary">Reveal screenshot</button>'
     $('shared').hidden = false
     $('reveal').onclick = guard(async () => {
-      $('reveal').disabled = true
+      busy($('reveal'), true)
       try {
         const data = await api('reveal/' + shared, 'POST', {})
         viewer(item, URL.createObjectURL(data))
@@ -724,7 +786,11 @@ async function showShared() {
       }
     })
   } catch (e) {
-    if (e.status === 403) return login()
+    if (e.status === 403) {
+      document.title = 'Protected screenshot - Skrinsut'
+      return login()
+    }
+    document.title = 'Link unavailable - Skrinsut'
     $('missing').hidden = false
     $('signin').hidden = true
   }
@@ -747,6 +813,11 @@ window.onfocus = () => {
 }
 // A desktop upload can finish just after the gallery regains focus.
 setInterval(() => {
+  if (!document.hidden)
+    for (const el of document.querySelectorAll('.meta-date[data-time]')) {
+      const label = ago(+el.dataset.time)
+      if (el.textContent !== label) el.textContent = label
+    }
   if (!document.hidden && !modal.open && !$('keysPage').hidden) showKeys(true).catch(() => {})
   if (
     !selecting &&

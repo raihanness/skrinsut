@@ -406,7 +406,7 @@ impl Session {
                         g.round(badge, 8, 0xff161618);
                         g.ui_text(
                             badge,
-                            &format!("{} × {}   ·   Click to select", c.w, c.h),
+                            &format!("{} × {}, click to select", c.w, c.h),
                             (14. * self.scale) as i32,
                             0xffededef,
                             true,

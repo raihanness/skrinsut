@@ -223,6 +223,7 @@ pub fn ui_color(c: u32) -> u32 {
         0x111113 => 0xffffff,
         0xa1a1aa | 0x92929d => 0x545460,
         0x898993 | 0x82828c => 0x787881,
+        0x5f5f68 => 0xaaaab3,
         0xe5585d => 0xb52135,
         _ => return c,
     };

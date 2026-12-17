@@ -31,7 +31,7 @@ script.onload = () => {
   window.turnstile.render(widget, {
     sitekey: widget.dataset.sitekey,
     action: 'owner_login',
-    theme: 'dark',
+    theme: 'auto',
     size: widget.clientWidth < 300 ? 'compact' : 'normal',
     callback: verify,
     'error-callback': () => failed(),

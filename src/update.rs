@@ -62,7 +62,7 @@ impl Status {
                     Ordering::Equal => "You’re up to date",
                     Ordering::Less => "Your build is newer",
                 };
-                format!("v{major}.{minor}.{patch}   ·   {summary}")
+                format!("{summary} (v{major}.{minor}.{patch})")
             }
         }
     }

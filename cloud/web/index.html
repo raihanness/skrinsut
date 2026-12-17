@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Skrinsut Cloud</title>
     <!--meta-->
+    <meta name="theme-color" content="#0e0e10" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#fbfbfc" media="(prefers-color-scheme: light)" />
     <link rel="icon" href="/mark.svg" />
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/app.js"></script>
@@ -94,8 +96,10 @@
               id="query"
               placeholder="Search"
               aria-label="Search screenshots"
+              aria-keyshortcuts="/"
               maxlength="100"
             />
+            <kbd aria-hidden="true">/</kbd>
           </label>
           <select aria-label="Filter screenshots" id="filter">
             <option value="all">All screenshots</option>
